@@ -1,0 +1,542 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Crown, Trophy } from 'lucide-react';
+import type {
+  DifficultyLevel,
+  FlagSpec,
+  GameState,
+  MapDisplaySettings,
+  MapMode,
+  Nation,
+  NationCustomizationPatch,
+  ScenarioDef,
+} from './types/game';
+import { deriveVassalColor, instantiateScenario } from './data/scenarios';
+import {
+  annexVassal,
+  breakAlliance,
+  buildStructure,
+  cancelOrder,
+  declareIndependence,
+  declareWar,
+  demandVassalization,
+  formAlliance,
+  grantTerritoryToVassal,
+  improveRelations,
+  liberateVassal,
+  placateVassal,
+  proposePeace,
+  queueOrder,
+  recruitTroops,
+  releaseVassal,
+  relocateCapital,
+  resolveTurn,
+  setVassalStance,
+  setVassalTribute,
+  signTradePact,
+  subsidizeVassal,
+  updateNationCustomization,
+  upgradeTech,
+} from './engine/gameEngine';
+import { ScenarioLobby } from './components/ScenarioLobby';
+import { WorldMap } from './components/WorldMap';
+import { TopHud } from './components/TopHud';
+import { TerritoryPanel } from './components/TerritoryPanel';
+import { WorldChronicle } from './components/WorldChronicle';
+import { CountryCustomizerModal } from './components/CountryCustomizerModal';
+import { VassalManagerModal } from './components/VassalManagerModal';
+import { PeaceTreatyModal } from './components/PeaceTreatyModal';
+import { ScenarioEditorBar } from './components/ScenarioEditorBar';
+import { FlagImage } from './components/FlagImage';
+import { DEFAULT_MAP_DISPLAY_SETTINGS } from './components/MapSettingsPopover';
+
+const SAVE_STORAGE_KEY = 'sovereign_campaign_save_v3';
+const MAP_DISPLAY_STORAGE_KEY = 'sovereign_map_display_v1';
+
+export function App() {
+  const [gameState, setGameState] = useState<GameState | null>(null);
+  const [hasSavedGame, setHasSavedGame] = useState<boolean>(() => {
+    try {
+      return Boolean(localStorage.getItem(SAVE_STORAGE_KEY));
+    } catch {
+      return false;
+    }
+  });
+
+  const [selectedTerritoryId, setSelectedTerritoryId] = useState<string | null>(null);
+  const [targetingFromId, setTargetingFromId] = useState<string | null>(null);
+  const [attackRatio, setAttackRatio] = useState<number>(0.6);
+  const [focusTrigger, setFocusTrigger] = useState<{ territoryId: string; nonce: number } | null>(null);
+  const [mapMode, setMapMode] = useState<MapMode>('political');
+  const [displaySettings, setDisplaySettings] = useState<MapDisplaySettings>(() => {
+    try {
+      const raw = localStorage.getItem(MAP_DISPLAY_STORAGE_KEY);
+      if (raw) {
+        return { ...DEFAULT_MAP_DISPLAY_SETTINGS, ...JSON.parse(raw) };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_MAP_DISPLAY_SETTINGS;
+  });
+  const [autoPlay, setAutoPlay] = useState(false);
+
+  const handleChangeDisplaySettings = useCallback((next: MapDisplaySettings) => {
+    setDisplaySettings(next);
+    try {
+      localStorage.setItem(MAP_DISPLAY_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  // Modals
+  const [customizingNationId, setCustomizingNationId] = useState<string | null>(null);
+  const [vassalModalOpts, setVassalModalOpts] = useState<{
+    open: boolean;
+    createMode?: boolean;
+    preselectTerritory?: string | null;
+  }>({ open: false });
+  const [peaceTargetId, setPeaceTargetId] = useState<string | null>(null);
+
+  // Map Editor
+  const [editorMode, setEditorMode] = useState(false);
+  const [paintNationId, setPaintNationId] = useState<string>('');
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const handleStartScenario = (
+    scenario: ScenarioDef,
+    playerNationId: string,
+    overrides: Record<string, NationCustomizationPatch>,
+    difficulty: DifficultyLevel,
+    openEditorImmediately = false
+  ) => {
+    const initial = instantiateScenario(scenario, playerNationId, overrides, difficulty);
+    setGameState(initial);
+    const player = initial.nations[initial.playerNationId];
+    setSelectedTerritoryId(player?.capitalId ?? null);
+    setTargetingFromId(null);
+    setAutoPlay(false);
+    setEditorMode(openEditorImmediately);
+    setPaintNationId(initial.playerNationId);
+  };
+
+  const handleContinueSaved = () => {
+    try {
+      const raw = localStorage.getItem(SAVE_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as GameState;
+      setGameState(parsed);
+      setSelectedTerritoryId(parsed.nations[parsed.playerNationId]?.capitalId ?? null);
+      setPaintNationId(parsed.playerNationId);
+      setEditorMode(false);
+      showToast('Loaded saved campaign.');
+    } catch {
+      showToast('Failed to load saved campaign.');
+    }
+  };
+
+  const handleSaveGame = () => {
+    if (!gameState) return;
+    try {
+      localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(gameState));
+      setHasSavedGame(true);
+      showToast('Campaign saved locally.');
+    } catch {
+      showToast('Unable to write save to browser storage.');
+    }
+  };
+
+  const handleEndTurn = useCallback(() => {
+    setGameState((prev) => (prev ? resolveTurn(prev) : prev));
+    setTargetingFromId(null);
+  }, []);
+
+  // Auto-play timer
+  useEffect(() => {
+    if (!autoPlay || !gameState) return;
+    const id = setInterval(() => {
+      handleEndTurn();
+    }, 1100);
+    return () => clearInterval(id);
+  }, [autoPlay, gameState, handleEndTurn]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    if (!gameState) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'Escape') {
+        setTargetingFromId(null);
+        setCustomizingNationId(null);
+        setPeaceTargetId(null);
+        setVassalModalOpts({ open: false });
+      } else if (e.code === 'Space' && !customizingNationId && !peaceTargetId && !vassalModalOpts.open) {
+        e.preventDefault();
+        handleEndTurn();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [gameState, customizingNationId, peaceTargetId, vassalModalOpts.open, handleEndTurn]);
+
+  const handleSelectOrPaintTerritory = (territoryId: string) => {
+    if (!gameState) return;
+    if (editorMode && paintNationId && gameState.nations[paintNationId]) {
+      setGameState((prev) => {
+        if (!prev) return prev;
+        const targetNation = prev.nations[paintNationId];
+        const nextTerritories = {
+          ...prev.territories,
+          [territoryId]: { ...prev.territories[territoryId], ownerId: paintNationId },
+        };
+        const nextNations = { ...prev.nations };
+        if (targetNation.isEliminated || !targetNation.capitalId) {
+          nextNations[paintNationId] = {
+            ...targetNation,
+            isEliminated: false,
+            capitalId: territoryId,
+          };
+        }
+        return { ...prev, territories: nextTerritories, nations: nextNations };
+      });
+      return;
+    }
+    setSelectedTerritoryId(territoryId);
+  };
+
+  const handleCreateEditorNation = (opts: {
+    name: string;
+    color: string;
+    flag: FlagSpec;
+    overlordId: string | null;
+  }) => {
+    if (!gameState) return;
+    const newId = `ED_${Date.now().toString(36).toUpperCase()}`;
+    const finalColor = opts.overlordId && gameState.nations[opts.overlordId]
+      ? deriveVassalColor(gameState.nations[opts.overlordId].color, 1)
+      : opts.color;
+
+    const created: Nation = {
+      id: newId,
+      name: opts.name,
+      color: finalColor,
+      flag: opts.flag,
+      government: 'kingdom',
+      motto: 'Forged in the Cartographer’s Court',
+      traits: [],
+      capitalId: null,
+      treasury: 320,
+      manpower: 180,
+      techLevel: 1,
+      stability: 85,
+      isPlayer: false,
+      isEliminated: false,
+      overlordId: opts.overlordId,
+      tributeRate: 0.25,
+      loyalty: 80,
+      vassalStance: 'supportive',
+      syncColorWithOverlord: Boolean(opts.overlordId),
+      allies: [],
+      atWarWith: [],
+      truces: {},
+      tradePacts: [],
+      relations: {},
+      aiPersonality: 'balanced',
+    };
+
+    setGameState((prev) => (prev ? { ...prev, nations: { ...prev.nations, [newId]: created } } : prev));
+    setPaintNationId(newId);
+    showToast(`Created ${opts.name}! Click territories on the map to assign them.`);
+  };
+
+  const handleExportScenario = () => {
+    if (!gameState) return;
+    const blob = new Blob([JSON.stringify(gameState, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `sovereign-${gameState.scenarioId}-turn${gameState.turn}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Exported custom scenario JSON.');
+  };
+
+  const handleImportScenario = (jsonText: string) => {
+    try {
+      const parsed = JSON.parse(jsonText) as GameState;
+      if (!parsed.territories || !parsed.nations || !parsed.playerNationId) {
+        throw new Error('Invalid scenario JSON');
+      }
+      setGameState(parsed);
+      setPaintNationId(parsed.playerNationId);
+      setSelectedTerritoryId(parsed.nations[parsed.playerNationId]?.capitalId ?? null);
+      showToast('Imported custom scenario successfully!');
+    } catch {
+      showToast('Could not parse custom scenario JSON.');
+    }
+  };
+
+  if (!gameState) {
+    return (
+      <ScenarioLobby
+        hasSavedGame={hasSavedGame}
+        onContinueSaved={handleContinueSaved}
+        onStartScenario={handleStartScenario}
+      />
+    );
+  }
+
+  const player = gameState.nations[gameState.playerNationId];
+  const customizingNation = customizingNationId ? gameState.nations[customizingNationId] : null;
+
+  return (
+    <div className="relative w-screen h-screen overflow-hidden bg-[#07101d]">
+      <WorldMap
+        gameState={gameState}
+        selectedTerritoryId={selectedTerritoryId}
+        targetingFromId={targetingFromId}
+        attackRatio={attackRatio}
+        onChangeAttackRatio={setAttackRatio}
+        focusTrigger={focusTrigger}
+        mapMode={mapMode}
+        onChangeMapMode={setMapMode}
+        displaySettings={displaySettings}
+        onChangeDisplaySettings={handleChangeDisplaySettings}
+        onSelectTerritory={handleSelectOrPaintTerritory}
+        editorPaintMode={editorMode}
+        onProvinceOrder={(fromId, toId, troops) =>
+          setGameState((prev) => (prev ? queueOrder(prev, fromId, toId, troops) : prev))
+        }
+        onCancelTargeting={() => setTargetingFromId(null)}
+      />
+
+      <TopHud
+        gameState={gameState}
+        editorMode={editorMode}
+        onOpenCustomizer={() => setCustomizingNationId(player.id)}
+        onOpenVassalManager={() => setVassalModalOpts({ open: true, createMode: false, preselectTerritory: null })}
+        onUpgradeTech={() => setGameState((prev) => (prev ? upgradeTech(prev, prev.playerNationId) : prev))}
+        onToggleEditorMode={() => {
+          setEditorMode((v) => !v);
+          setPaintNationId(player.id);
+          setTargetingFromId(null);
+        }}
+        onSaveGame={handleSaveGame}
+        onReturnToLobby={() => {
+          setAutoPlay(false);
+          setGameState(null);
+        }}
+      />
+
+      {editorMode && (
+        <ScenarioEditorBar
+          gameState={gameState}
+          activePaintNationId={paintNationId || player.id}
+          onSelectPaintNation={setPaintNationId}
+          onCreateCustomNation={handleCreateEditorNation}
+          onExportScenario={handleExportScenario}
+          onImportScenario={handleImportScenario}
+          onPlayNow={() => setEditorMode(false)}
+        />
+      )}
+
+      {selectedTerritoryId && !editorMode && (
+        <TerritoryPanel
+          gameState={gameState}
+          territoryId={selectedTerritoryId}
+          targetingFromId={targetingFromId}
+          onClose={() => {
+            setSelectedTerritoryId(null);
+            setTargetingFromId(null);
+          }}
+          onSelectTerritory={(id) => {
+            setSelectedTerritoryId(id);
+            setTargetingFromId(null);
+          }}
+          onStartTargeting={(fromId) =>
+            setTargetingFromId((prev) => (prev === fromId ? null : fromId))
+          }
+          onQueueOrder={(fromId, toId, troops) =>
+            setGameState((prev) => (prev ? queueOrder(prev, fromId, toId, troops) : prev))
+          }
+          onCancelOrder={(orderId) =>
+            setGameState((prev) => (prev ? cancelOrder(prev, orderId) : prev))
+          }
+          onRecruit={(tid, count) =>
+            setGameState((prev) => (prev ? recruitTroops(prev, tid, count) : prev))
+          }
+          onBuild={(tid, kind) =>
+            setGameState((prev) => (prev ? buildStructure(prev, tid, kind) : prev))
+          }
+          onRelocateCapital={(tid) =>
+            setGameState((prev) => (prev ? relocateCapital(prev, prev.playerNationId, tid) : prev))
+          }
+          onReleaseSingleTerritoryAsVassal={(tid) =>
+            setVassalModalOpts({ open: true, createMode: true, preselectTerritory: tid })
+          }
+          onGrantToVassal={(vid, tid) =>
+            setGameState((prev) => (prev ? grantTerritoryToVassal(prev, prev.playerNationId, vid, tid) : prev))
+          }
+          onCustomizeNation={(nid) => setCustomizingNationId(nid)}
+          onDeclareWar={(targetId) =>
+            setGameState((prev) => (prev ? declareWar(prev, prev.playerNationId, targetId) : prev))
+          }
+          onOpenPeaceModal={(targetId) => setPeaceTargetId(targetId)}
+          onImproveRelations={(targetId) =>
+            setGameState((prev) => (prev ? improveRelations(prev, prev.playerNationId, targetId) : prev))
+          }
+          onFormAlliance={(targetId) => {
+            const res = formAlliance(gameState, player.id, targetId);
+            setGameState(res.state);
+            showToast(res.accepted ? 'Alliance formed!' : 'Target needs higher relations (+20) to ally.');
+          }}
+          onBreakAlliance={(targetId) =>
+            setGameState((prev) => (prev ? breakAlliance(prev, prev.playerNationId, targetId) : prev))
+          }
+          onSignTradePact={(targetId) =>
+            setGameState((prev) => (prev ? signTradePact(prev, prev.playerNationId, targetId) : prev))
+          }
+          onDemandVassalization={(targetId) => {
+            const res = demandVassalization(gameState, player.id, targetId);
+            setGameState(res.state);
+            showToast(res.reason);
+          }}
+          onDeclareIndependence={() =>
+            setGameState((prev) => (prev ? declareIndependence(prev, prev.playerNationId) : prev))
+          }
+        />
+      )}
+
+      {!editorMode && (
+        <WorldChronicle
+          events={gameState.events}
+          pendingOrderCount={gameState.pendingOrders.length}
+          autoPlay={autoPlay}
+          onToggleAutoPlay={() => setAutoPlay((v) => !v)}
+          onEndTurn={handleEndTurn}
+          onFocusTerritory={(tid) => {
+            setSelectedTerritoryId(tid);
+            setFocusTrigger((prev) => ({ territoryId: tid, nonce: (prev?.nonce ?? 0) + 1 }));
+          }}
+        />
+      )}
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 glass-panel px-4 py-2 rounded-full text-xs font-medium text-amber-200 border-amber-400/50">
+          {toast}
+        </div>
+      )}
+
+      {/* Modals */}
+      {customizingNation && (
+        <CountryCustomizerModal
+          nation={customizingNation}
+          overlordName={
+            customizingNation.overlordId ? gameState.nations[customizingNation.overlordId]?.name : undefined
+          }
+          onSave={(patch) =>
+            setGameState((prev) => (prev ? updateNationCustomization(prev, customizingNation.id, patch) : prev))
+          }
+          onClose={() => setCustomizingNationId(null)}
+        />
+      )}
+
+      {vassalModalOpts.open && (
+        <VassalManagerModal
+          gameState={gameState}
+          initialShowCreate={vassalModalOpts.createMode}
+          preselectedTerritoryId={vassalModalOpts.preselectTerritory}
+          onCustomizeVassal={(vid) => {
+            setVassalModalOpts({ open: false });
+            setCustomizingNationId(vid);
+          }}
+          onSetTribute={(vid, rate) =>
+            setGameState((prev) => (prev ? setVassalTribute(prev, vid, rate) : prev))
+          }
+          onSetStance={(vid, stance) =>
+            setGameState((prev) => (prev ? setVassalStance(prev, vid, stance) : prev))
+          }
+          onPlacate={(vid) =>
+            setGameState((prev) => (prev ? placateVassal(prev, prev.playerNationId, vid) : prev))
+          }
+          onSubsidize={(vid) =>
+            setGameState((prev) => (prev ? subsidizeVassal(prev, prev.playerNationId, vid) : prev))
+          }
+          onAnnex={(vid) =>
+            setGameState((prev) => (prev ? annexVassal(prev, prev.playerNationId, vid) : prev))
+          }
+          onLiberate={(vid) =>
+            setGameState((prev) => (prev ? liberateVassal(prev, prev.playerNationId, vid) : prev))
+          }
+          onReleaseVassal={(tIds, opts) => {
+            setGameState((prev) => (prev ? releaseVassal(prev, prev.playerNationId, tIds, opts) : prev));
+            showToast(`Established custom vassal: ${opts.name}`);
+          }}
+          onClose={() => setVassalModalOpts({ open: false })}
+        />
+      )}
+
+      {peaceTargetId && (
+        <PeaceTreatyModal
+          gameState={gameState}
+          targetNationId={peaceTargetId}
+          onPropose={(mode) => {
+            const res = proposePeace(gameState, player.id, peaceTargetId, mode);
+            setGameState(res.state);
+            showToast(res.summary);
+          }}
+          onClose={() => setPeaceTargetId(null)}
+        />
+      )}
+
+      {/* Victory Banner Modal */}
+      {gameState.victoryAchieved && !gameState.sandboxContinued && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="glass-panel max-w-md w-full rounded-2xl p-6 text-center space-y-4">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center">
+              <Trophy className="w-8 h-8 text-amber-400" />
+            </div>
+            <div className="flex items-center justify-center gap-2">
+              <FlagImage flag={player.flag} className="w-10 h-6 rounded object-cover" />
+              <h2 className="font-display text-xl font-bold text-amber-100">Hegemony Achieved!</h2>
+            </div>
+            <p className="text-sm text-slate-300">
+              {player.name} and its vassal network now command global supremacy in {gameState.scenarioTitle}.
+            </p>
+            <div className="flex gap-2.5 pt-2">
+              <button
+                onClick={() =>
+                  setGameState((prev) => (prev ? { ...prev, sandboxContinued: true } : prev))
+                }
+                className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm"
+              >
+                <Crown className="w-4 h-4" />
+                Keep Playing Sandbox
+              </button>
+              <button
+                onClick={() => setGameState(null)}
+                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm"
+              >
+                Lobby
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

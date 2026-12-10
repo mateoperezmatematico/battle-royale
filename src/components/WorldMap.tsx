@@ -1,0 +1,1030 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Coins, Crosshair, Globe, Maximize2, Minus, Mountain, Plus, Shield, Swords } from 'lucide-react';
+import type { FlagSpec, GameState, MapDisplaySettings, MapMode } from '../types/game';
+import { MAP_HEIGHT, MAP_WIDTH, WORLD_MAP, getAllNeighbors, isSeaCrossing } from '../data/worldMap';
+import { TERRAIN_DEFS } from '../engine/selectors';
+import { customFlagToDataUrl, getNiemelaFlagUrls } from '../services/flagService';
+import { FlagImage } from './FlagImage';
+import { MapSettingsPopover } from './MapSettingsPopover';
+
+interface WorldMapProps {
+  gameState: GameState;
+  selectedTerritoryId: string | null;
+  targetingFromId: string | null;
+  attackRatio: number;
+  onChangeAttackRatio: (ratio: number) => void;
+  focusTrigger: { territoryId: string; nonce: number } | null;
+  mapMode: MapMode;
+  onChangeMapMode: (mode: MapMode) => void;
+  displaySettings: MapDisplaySettings;
+  onChangeDisplaySettings: (settings: MapDisplaySettings) => void;
+  onSelectTerritory: (territoryId: string) => void;
+  onProvinceOrder: (fromId: string, toId: string, troops: number) => void;
+  onCancelTargeting: () => void;
+  editorPaintMode?: boolean;
+}
+
+// Cached HTMLImageElement loader for Capital Flags on Canvas
+const flagImgCache = new Map<string, HTMLImageElement | 'failed'>();
+
+function getFlagCacheKey(flag: FlagSpec): string {
+  if (flag.kind === 'niemela') return `n:${flag.id}:${flag.rev ?? ''}`;
+  if (flag.kind === 'custom') return `c:${JSON.stringify(flag.config)}`;
+  return `u:${flag.url}`;
+}
+
+function getOrLoadFlagImage(flag: FlagSpec, onLoad: () => void): HTMLImageElement | null {
+  const key = getFlagCacheKey(flag);
+  const existing = flagImgCache.get(key);
+  if (existing === 'failed') return null;
+  if (existing) return existing.complete && existing.naturalWidth > 0 ? existing : null;
+
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  flagImgCache.set(key, img);
+
+  if (flag.kind === 'custom') {
+    img.onload = onLoad;
+    img.onerror = () => flagImgCache.set(key, 'failed');
+    img.src = customFlagToDataUrl(flag.config);
+  } else if (flag.kind === 'url') {
+    img.onload = onLoad;
+    img.onerror = () => flagImgCache.set(key, 'failed');
+    img.src = flag.url;
+  } else {
+    const [primary, fallback] = getNiemelaFlagUrls(flag.id, flag.rev);
+    let triedFallback = false;
+    img.onload = onLoad;
+    img.onerror = () => {
+      if (!triedFallback) {
+        triedFallback = true;
+        img.src = fallback;
+      } else {
+        flagImgCache.set(key, 'failed');
+      }
+    };
+    img.src = primary;
+  }
+  return null;
+}
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+function drawArrowHead(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  size: number,
+  color: string
+) {
+  const ang = Math.atan2(y2 - y1, x2 - x1);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - size * Math.cos(ang - 0.45), y2 - size * Math.sin(ang - 0.45));
+  ctx.lineTo(x2 - size * Math.cos(ang + 0.45), y2 - size * Math.sin(ang + 0.45));
+  ctx.closePath();
+  ctx.fill();
+}
+
+export const WorldMap: React.FC<WorldMapProps> = ({
+  gameState,
+  selectedTerritoryId,
+  targetingFromId,
+  attackRatio,
+  onChangeAttackRatio,
+  focusTrigger,
+  mapMode,
+  onChangeMapMode,
+  displaySettings,
+  onChangeDisplaySettings,
+  onSelectTerritory,
+  onProvinceOrder,
+  onCancelTargeting,
+  editorPaintMode = false,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hitCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const patternCacheRef = useRef<Map<string, CanvasPattern>>(new Map());
+
+  const [size, setSize] = useState({ width: 1200, height: 700 });
+  const [zoom, setZoom] = useState(1.04);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [flagLoadTick, setFlagLoadTick] = useState(0);
+  const [dashPhase, setDashPhase] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const dragOrigin = useRef<{ x: number; y: number; panX: number; panY: number; moved: boolean }>({
+    x: 0,
+    y: 0,
+    panX: 0,
+    panY: 0,
+    moved: false,
+  });
+
+  const player = gameState.nations[gameState.playerNationId];
+
+  // Track container size cleanly
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => {
+      setSize({ width: Math.max(320, el.clientWidth), height: Math.max(240, el.clientHeight) });
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Build offscreen RGB hit-test buffer once (1600 x 880)
+  useEffect(() => {
+    const off = document.createElement('canvas');
+    off.width = MAP_WIDTH;
+    off.height = MAP_HEIGHT;
+    const ctx = off.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+    ctx.clearRect(0, 0, MAP_WIDTH, MAP_HEIGHT);
+    ctx.imageSmoothingEnabled = false;
+    for (let i = 0; i < WORLD_MAP.territories.length; i++) {
+      const t = WORLD_MAP.territories[i];
+      if (!t.path2d) continue;
+      const idx = i + 1;
+      const r = (idx >> 16) & 255;
+      const g = (idx >> 8) & 255;
+      const b = idx & 255;
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fill(t.path2d);
+    }
+    hitCanvasRef.current = off;
+  }, []);
+
+  // Animate queued arrow dash flow smoothly when pendingOrders exist
+  useEffect(() => {
+    if (gameState.pendingOrders.length === 0) return;
+    let raf = 0;
+    const step = () => {
+      setDashPhase((p) => (p + 0.6) % 24);
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [gameState.pendingOrders.length]);
+
+  const baseScale = useMemo(
+    () => Math.min(size.width / MAP_WIDTH, size.height / MAP_HEIGHT),
+    [size.width, size.height]
+  );
+
+  // Smoothly focus camera on target province when requested
+  useEffect(() => {
+    if (!focusTrigger) return;
+    const t = WORLD_MAP.byId[focusTrigger.territoryId];
+    if (!t) return;
+    const targetZoom = Math.max(zoom, 2.2);
+    const s = baseScale * targetZoom;
+    setZoom(targetZoom);
+    setPan({
+      x: -(t.centroid[0] - MAP_WIDTH / 2) * s,
+      y: -(t.centroid[1] - MAP_HEIGHT / 2) * s,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusTrigger]);
+
+  const ownerById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const [tid, ts] of Object.entries(gameState.territories)) {
+      map[tid] = ts.ownerId;
+    }
+    return map;
+  }, [gameState.territories]);
+
+  const nationBorderPath2D = useMemo(() => {
+    const d = WORLD_MAP.buildNationBorderPath(ownerById);
+    return d ? new Path2D(d) : null;
+  }, [ownerById]);
+
+  // Dynamic Empire Name Watermarks
+  const empireLabels = useMemo(() => {
+    const accum = new Map<string, { sumX: number; sumY: number; sumArea: number; count: number }>();
+    for (const t of WORLD_MAP.territories) {
+      const ownerId = gameState.territories[t.id]?.ownerId;
+      if (!ownerId) continue;
+      const weight = Math.max(1, t.area);
+      const cur = accum.get(ownerId) ?? { sumX: 0, sumY: 0, sumArea: 0, count: 0 };
+      cur.sumX += t.centroid[0] * weight;
+      cur.sumY += t.centroid[1] * weight;
+      cur.sumArea += weight;
+      cur.count += 1;
+      accum.set(ownerId, cur);
+    }
+
+    const labels: { id: string; name: string; x: number; y: number; fontSize: number }[] = [];
+    for (const [nid, stats] of accum.entries()) {
+      const nation = gameState.nations[nid];
+      if (!nation || nation.isEliminated) continue;
+      if (stats.count < 2 && stats.sumArea < 160) continue;
+      const fontSize = Math.max(7, Math.min(18, 4.5 + Math.sqrt(stats.sumArea) * 0.16));
+      labels.push({
+        id: nid,
+        name: nation.name.toUpperCase(),
+        x: stats.sumX / stats.sumArea,
+        y: stats.sumY / stats.sumArea,
+        fontSize,
+      });
+    }
+    return labels;
+  }, [gameState.territories, gameState.nations]);
+
+  // Selected province & tactical neighbor highlights
+  const activeSourceId = useMemo(() => {
+    if (targetingFromId) return targetingFromId;
+    if (selectedTerritoryId && gameState.territories[selectedTerritoryId]?.ownerId === player?.id) {
+      return selectedTerritoryId;
+    }
+    return null;
+  }, [targetingFromId, selectedTerritoryId, gameState.territories, player?.id]);
+
+  const activeNeighbors = useMemo(() => {
+    if (!activeSourceId) return new Set<string>();
+    return new Set(getAllNeighbors(activeSourceId));
+  }, [activeSourceId]);
+
+  const playerFrontlineIds = useMemo(() => {
+    const set = new Set<string>();
+    if (!player) return set;
+    for (const t of WORLD_MAP.territories) {
+      if (gameState.territories[t.id]?.ownerId !== player.id) continue;
+      const bordersForeign = getAllNeighbors(t.id).some(
+        (nid) => gameState.territories[nid]?.ownerId !== player.id
+      );
+      if (bordersForeign) set.add(t.id);
+    }
+    return set;
+  }, [gameState.territories, player]);
+
+  const screenToMapCoords = useCallback(
+    (clientX: number, clientY: number): [number, number] | null => {
+      const canvas = canvasRef.current;
+      if (!canvas) return null;
+      const rect = canvas.getBoundingClientRect();
+      const sx = clientX - rect.left;
+      const sy = clientY - rect.top;
+      const s = baseScale * zoom;
+      const mx = MAP_WIDTH / 2 + (sx - size.width / 2 - pan.x) / s;
+      const my = MAP_HEIGHT / 2 + (sy - size.height / 2 - pan.y) / s;
+      return [mx, my];
+    },
+    [baseScale, zoom, size.width, size.height, pan.x, pan.y]
+  );
+
+  const hitTestTerritory = useCallback(
+    (clientX: number, clientY: number): string | null => {
+      const hitCanvas = hitCanvasRef.current;
+      const coords = screenToMapCoords(clientX, clientY);
+      if (!hitCanvas || !coords) return null;
+      const mx = Math.floor(coords[0]);
+      const my = Math.floor(coords[1]);
+      if (mx < 0 || my < 0 || mx >= MAP_WIDTH || my >= MAP_HEIGHT) return null;
+      const ctx = hitCanvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+      const px = ctx.getImageData(mx, my, 1, 1).data;
+      if (px[3] < 128) return null;
+      const idx = ((px[0] << 16) | (px[1] << 8) | px[2]) - 1;
+      if (idx < 0 || idx >= WORLD_MAP.territories.length) return null;
+      return WORLD_MAP.territories[idx].id;
+    },
+    [screenToMapCoords]
+  );
+
+  const getVassalPattern = (ctx: CanvasRenderingContext2D, vassalColor: string, overlordColor: string): CanvasPattern | null => {
+    const key = `${vassalColor}|${overlordColor}`;
+    const cached = patternCacheRef.current.get(key);
+    if (cached) return cached;
+    const pCanvas = document.createElement('canvas');
+    pCanvas.width = 10;
+    pCanvas.height = 10;
+    const pCtx = pCanvas.getContext('2d');
+    if (!pCtx) return null;
+    pCtx.fillStyle = vassalColor;
+    pCtx.fillRect(0, 0, 10, 10);
+    pCtx.strokeStyle = overlordColor;
+    pCtx.lineWidth = 3.2;
+    pCtx.globalAlpha = 0.72;
+    pCtx.beginPath();
+    pCtx.moveTo(-2, 10);
+    pCtx.lineTo(10, -2);
+    pCtx.moveTo(0, 12);
+    pCtx.lineTo(12, 0);
+    pCtx.stroke();
+    const pat = ctx.createPattern(pCanvas, 'repeat');
+    if (pat) patternCacheRef.current.set(key, pat);
+    return pat;
+  };
+
+  // Main Canvas Render Loop
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const targetW = Math.round(size.width * dpr);
+    const targetH = Math.round(size.height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // 1. Ocean Gradient
+    const oceanGrad = ctx.createRadialGradient(
+      size.width * 0.5,
+      size.height * 0.45,
+      size.width * 0.1,
+      size.width * 0.5,
+      size.height * 0.5,
+      size.width * 0.85
+    );
+    if (displaySettings.oceanStyle === 'midnight') {
+      oceanGrad.addColorStop(0, '#0c1f38');
+      oceanGrad.addColorStop(1, '#060e1a');
+    } else {
+      oceanGrad.addColorStop(0, '#0c5c99');
+      oceanGrad.addColorStop(1, '#073c68');
+    }
+    ctx.fillStyle = oceanGrad;
+    ctx.fillRect(0, 0, size.width, size.height);
+
+    const s = baseScale * zoom;
+    ctx.save();
+    ctx.translate(size.width / 2 + pan.x, size.height / 2 + pan.y);
+    ctx.scale(s, s);
+    ctx.translate(-MAP_WIDTH / 2, -MAP_HEIGHT / 2);
+
+    // Subtle Graticule Lines
+    if (displaySettings.showGrid) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx.lineWidth = 0.8 / s;
+      ctx.setLineDash([5 / s, 7 / s]);
+      for (let y = 120; y < MAP_HEIGHT; y += 160) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(MAP_WIDTH, y);
+        ctx.stroke();
+      }
+      for (let x = 200; x < MAP_WIDTH; x += 240) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, MAP_HEIGHT);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    // 2. Sea Lanes
+    if (displaySettings.showSeaLanes !== 'none') {
+      for (const seg of WORLD_MAP.seaLaneSegments) {
+        const isActive =
+          selectedTerritoryId === seg.idA ||
+          selectedTerritoryId === seg.idB ||
+          targetingFromId === seg.idA ||
+          targetingFromId === seg.idB;
+        if (displaySettings.showSeaLanes === 'selected' && !isActive) continue;
+        ctx.strokeStyle = isActive ? 'rgba(125, 211, 252, 0.92)' : 'rgba(186, 230, 253, 0.16)';
+        ctx.lineWidth = (isActive ? 2.0 : 0.75) / s;
+        ctx.setLineDash([4 / s, 4 / s]);
+        ctx.beginPath();
+        ctx.moveTo(seg.x1, seg.y1);
+        ctx.lineTo(seg.x2, seg.y2);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    // 3. Fill & Configurable Province Borders
+    const drawProvBorders =
+      displaySettings.provinceBorders !== 'zoom-only' || zoom >= 2.1;
+    const provStrokeColor =
+      displaySettings.provinceBorders === 'subtle'
+        ? 'rgba(10, 18, 34, 0.34)'
+        : 'rgba(10, 18, 34, 0.78)';
+    const provStrokeWidth =
+      displaySettings.provinceBorders === 'subtle'
+        ? Math.max(0.45, 0.6 / Math.sqrt(zoom)) / s
+        : Math.max(0.75, 0.95 / Math.sqrt(zoom)) / s;
+    const isTargeting = Boolean(targetingFromId);
+
+    for (const t of WORLD_MAP.territories) {
+      if (!t.path2d) continue;
+      const tState = gameState.territories[t.id];
+      const owner = tState && gameState.nations[tState.ownerId];
+
+      let fillStyle: string | CanvasPattern = '#1e293b';
+      if (mapMode === 'terrain') {
+        fillStyle = TERRAIN_DEFS[t.terrain]?.color ?? '#65a30d';
+      } else if (tState && owner) {
+        if (mapMode === 'economy') {
+          const ratio = Math.min(1, tState.economy / 16);
+          fillStyle = `rgb(${Math.round(18 + (1 - ratio) * 20)},${Math.round(65 + ratio * 155)},${Math.round(70 + ratio * 55)})`;
+        } else if (mapMode === 'military') {
+          const ratio = Math.min(1, tState.troops / 45);
+          fillStyle = `rgb(${Math.round(65 + ratio * 185)},${Math.round(35 + (1 - ratio) * 55)},${Math.round(55 + (1 - ratio) * 45)})`;
+        } else if (mapMode === 'diplomatic' && player) {
+          if (owner.id === player.id) fillStyle = '#2563eb';
+          else if (owner.overlordId === player.id) fillStyle = '#0891b2';
+          else if (player.overlordId === owner.id) fillStyle = '#d97706';
+          else if (player.allies.includes(owner.id)) fillStyle = '#10b981';
+          else if (player.atWarWith.includes(owner.id)) fillStyle = '#dc2626';
+          else if (player.tradePacts.includes(owner.id)) fillStyle = '#8b5cf6';
+          else fillStyle = '#334155';
+        } else if (owner.overlordId && gameState.nations[owner.overlordId]) {
+          fillStyle = getVassalPattern(ctx, owner.color, gameState.nations[owner.overlordId].color) ?? owner.color;
+        } else {
+          fillStyle = owner.color;
+        }
+      }
+
+      const dimForTargeting = isTargeting && targetingFromId !== t.id && !activeNeighbors.has(t.id);
+      ctx.globalAlpha = dimForTargeting ? 0.56 : hoveredId === t.id ? 1.0 : 0.92;
+      ctx.fillStyle = fillStyle;
+      ctx.fill(t.path2d);
+
+      // Province border (crisp, subtle, or zoom-only)
+      if (drawProvBorders) {
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = provStrokeColor;
+        ctx.lineWidth = provStrokeWidth;
+        ctx.stroke(t.path2d);
+      }
+    }
+
+    // 4. Bold International Borders & Coastlines
+    if (nationBorderPath2D) {
+      ctx.strokeStyle = '#020617';
+      ctx.lineWidth = Math.max(1.85, 2.35 / Math.sqrt(zoom)) / s;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.stroke(nationBorderPath2D);
+    }
+
+    // 5. Tactical Province Selection & Adjacent Attack/Move Highlights
+    if (!editorPaintMode && activeSourceId) {
+      for (const nid of activeNeighbors) {
+        const nt = WORLD_MAP.byId[nid];
+        const nOwner = gameState.territories[nid]?.ownerId;
+        if (!nt?.path2d || !nOwner) continue;
+        const friendly = nOwner === player?.id;
+        const ally = player?.allies.includes(nOwner);
+        ctx.strokeStyle = friendly ? '#38bdf8' : ally ? '#34d399' : '#f43f5e';
+        ctx.lineWidth = 2.4 / s;
+        ctx.stroke(nt.path2d);
+      }
+    }
+
+    if (hoveredId && hoveredId !== selectedTerritoryId) {
+      const ht = WORLD_MAP.byId[hoveredId];
+      if (ht?.path2d) {
+        ctx.strokeStyle = 'rgba(248, 250, 252, 0.9)';
+        ctx.lineWidth = 2.0 / s;
+        ctx.stroke(ht.path2d);
+      }
+    }
+
+    if (selectedTerritoryId) {
+      const st = WORLD_MAP.byId[selectedTerritoryId];
+      if (st?.path2d) {
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 2.9 / s;
+        ctx.stroke(st.path2d);
+      }
+    }
+
+    // 6. Empire Name Watermarks
+    if (mapMode !== 'terrain' && displaySettings.showEmpireNames) {
+      const empAlpha = zoom <= 2.4 ? 0.52 : Math.max(0.1, 0.52 - (zoom - 2.4) * 0.25);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const lbl of empireLabels) {
+        ctx.font = `700 ${lbl.fontSize}px Cinzel, Georgia, serif`;
+        ctx.strokeStyle = `rgba(3, 8, 18, ${empAlpha * 0.92})`;
+        ctx.lineWidth = 2.4 / s;
+        ctx.strokeText(lbl.name, lbl.x, lbl.y);
+        ctx.fillStyle = `rgba(248, 250, 252, ${empAlpha})`;
+        ctx.fillText(lbl.name, lbl.x, lbl.y);
+      }
+    }
+
+    // 7. Zoom-Adaptive Province Names
+    const badgeScale = Math.max(0.32, Math.min(1.0, 1 / Math.pow(zoom, 0.5))) / baseScale;
+    if (displaySettings.showProvinceNames && zoom >= 2.35) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.font = `600 ${10 * badgeScale}px Inter, system-ui, sans-serif`;
+      for (const t of WORLD_MAP.territories) {
+        if (t.area < 3 && zoom < 3.8) continue;
+        const yPos = t.centroid[1] - 7 * badgeScale;
+        ctx.strokeStyle = 'rgba(2, 6, 23, 0.88)';
+        ctx.lineWidth = 2.5 / s;
+        ctx.strokeText(t.name, t.centroid[0], yPos);
+        ctx.fillStyle = 'rgba(241, 245, 249, 0.9)';
+        ctx.fillText(t.name, t.centroid[0], yPos);
+      }
+    }
+
+    // 8. Overlord -> Vassal Tethers in Diplomatic Mode
+    if (mapMode === 'diplomatic') {
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 2.0 / s;
+      ctx.setLineDash([5 / s, 4 / s]);
+      for (const v of Object.values(gameState.nations)) {
+        if (v.isEliminated || !v.overlordId) continue;
+        const ov = gameState.nations[v.overlordId];
+        if (!ov?.capitalId || !v.capitalId) continue;
+        const c1 = WORLD_MAP.byId[ov.capitalId]?.centroid;
+        const c2 = WORLD_MAP.byId[v.capitalId]?.centroid;
+        if (!c1 || !c2) continue;
+        ctx.beginPath();
+        ctx.moveTo(c1[0], c1[1]);
+        ctx.quadraticCurveTo((c1[0] + c2[0]) / 2, (c1[1] + c2[1]) / 2 - 28, c2[0], c2[1]);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+
+    // 9. Last-Turn Battle Arrows
+    for (const b of gameState.lastTurnBattles) {
+      const fromC = WORLD_MAP.byId[b.fromId]?.centroid;
+      const toC = WORLD_MAP.byId[b.toId]?.centroid;
+      if (!fromC || !toC) continue;
+      const col = b.won ? '#4ade80' : '#f87171';
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.2 / s;
+      ctx.beginPath();
+      ctx.moveTo(fromC[0], fromC[1]);
+      ctx.lineTo(toC[0], toC[1]);
+      ctx.stroke();
+      drawArrowHead(ctx, fromC[0], fromC[1], toC[0], toC[1], 7 / s, col);
+    }
+
+    // 10. Pending Player Province Orders (Crimson Attacks vs Sky-Blue Marches)
+    for (const ord of gameState.pendingOrders) {
+      const fromC = WORLD_MAP.byId[ord.fromId]?.centroid;
+      const toC = WORLD_MAP.byId[ord.toId]?.centroid;
+      if (!fromC || !toC) continue;
+      const isHostile = gameState.territories[ord.toId]?.ownerId !== ord.nationId;
+      const col = isHostile ? '#fb7185' : '#38bdf8';
+
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.8 / s;
+      ctx.setLineDash([7 / s, 5 / s]);
+      ctx.lineDashOffset = -dashPhase / s;
+      ctx.beginPath();
+      ctx.moveTo(fromC[0], fromC[1]);
+      ctx.lineTo(toC[0], toC[1]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      drawArrowHead(ctx, fromC[0], fromC[1], toC[0], toC[1], 8.5 / s, col);
+
+      const mx = (fromC[0] + toC[0]) / 2;
+      const my = (fromC[1] + toC[1]) / 2;
+      const pillW = 28 * badgeScale;
+      const pillH = 15 * badgeScale;
+      drawRoundedRect(ctx, mx - pillW / 2, my - pillH / 2, pillW, pillH, 7 * badgeScale);
+      ctx.fillStyle = '#09111e';
+      ctx.fill();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.4 / s;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `700 ${9.5 * badgeScale}px Inter, system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${isHostile ? '⚔' : ''}${ord.troops}`, mx, my);
+    }
+
+    // 11. Capital Flag Badges & Strategic Troop Pills
+    for (const n of Object.values(gameState.nations)) {
+      if (n.isEliminated || !n.capitalId) continue;
+      const capStatic = WORLD_MAP.byId[n.capitalId];
+      const capState = gameState.territories[n.capitalId];
+      if (!capStatic || !capState) continue;
+
+      const isSelectedOrAdj = selectedTerritoryId === n.capitalId || activeNeighbors.has(n.capitalId);
+      if (displaySettings.mapBadges === 'selected-only' && !isSelectedOrAdj) continue;
+
+      const showCap =
+        displaySettings.mapBadges === 'capitals'
+          ? n.isPlayer || Boolean(n.overlordId) || capStatic.area > 95 || isSelectedOrAdj
+          : n.isPlayer || Boolean(n.overlordId) || capStatic.area > 75 || zoom >= 1.6;
+      if (!showCap && !isSelectedOrAdj) continue;
+
+      const [cx, cy] = capStatic.centroid;
+      const fw = 22 * badgeScale;
+      const fh = 15 * badgeScale;
+      const fx = cx - fw / 2;
+      const fy = cy - fh - 1 * badgeScale;
+
+      ctx.fillStyle = n.color;
+      ctx.fillRect(fx, fy, fw, fh);
+      const img = getOrLoadFlagImage(n.flag, () => setFlagLoadTick((v) => v + 1));
+      if (img) {
+        ctx.drawImage(img, fx, fy, fw, fh);
+      }
+      ctx.strokeStyle = n.isPlayer ? '#facc15' : 'rgba(255,255,255,0.8)';
+      ctx.lineWidth = 1.1 / s;
+      ctx.strokeRect(fx, fy, fw, fh);
+
+      // Capital troop pill
+      const pw = 24 * badgeScale;
+      const ph = 12 * badgeScale;
+      drawRoundedRect(ctx, cx - pw / 2, cy + 2 * badgeScale, pw, ph, 5 * badgeScale);
+      ctx.fillStyle = n.isPlayer ? '#1e3a8a' : n.overlordId ? '#0e7490' : '#0f172a';
+      ctx.fill();
+      ctx.strokeStyle = n.isPlayer ? '#facc15' : 'rgba(255,255,255,0.5)';
+      ctx.lineWidth = 0.9 / s;
+      ctx.stroke();
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = `700 ${8.5 * badgeScale}px Inter, system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(capState.troops), cx, cy + 2 * badgeScale + ph / 2);
+    }
+
+    // Non-capital troop pills (selected, neighbors, player frontline, or zoomed in)
+    for (const t of WORLD_MAP.territories) {
+      const tState = gameState.territories[t.id];
+      const owner = tState && gameState.nations[tState.ownerId];
+      if (!tState || !owner || owner.capitalId === t.id) continue;
+
+      const isNeighbor = activeNeighbors.has(t.id);
+      const isFront = playerFrontlineIds.has(t.id);
+      const show =
+        displaySettings.mapBadges === 'all'
+          ? selectedTerritoryId === t.id ||
+            hoveredId === t.id ||
+            isNeighbor ||
+            (isFront && zoom >= 1.25) ||
+            zoom >= 2.25
+          : selectedTerritoryId === t.id || isNeighbor || hoveredId === t.id;
+      if (!show) continue;
+
+      const [cx, cy] = t.centroid;
+      const pw = 21 * badgeScale;
+      const ph = 11.5 * badgeScale;
+      drawRoundedRect(ctx, cx - pw / 2, cy - ph / 2, pw, ph, 5 * badgeScale);
+      ctx.fillStyle = '#09111e';
+      ctx.fill();
+      ctx.strokeStyle = isNeighbor
+        ? owner.id === player?.id
+          ? '#38bdf8'
+          : '#f43f5e'
+        : owner.isPlayer
+          ? '#facc15'
+          : 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = (isNeighbor ? 1.4 : 0.9) / s;
+      ctx.stroke();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = `700 ${8.2 * badgeScale}px Inter, system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(tState.troops), cx, cy);
+    }
+
+    ctx.restore();
+  }, [
+    size,
+    zoom,
+    pan,
+    baseScale,
+    gameState,
+    mapMode,
+    selectedTerritoryId,
+    targetingFromId,
+    hoveredId,
+    activeSourceId,
+    activeNeighbors,
+    playerFrontlineIds,
+    nationBorderPath2D,
+    empireLabels,
+    flagLoadTick,
+    dashPhase,
+    editorPaintMode,
+    player,
+    displaySettings,
+  ]);
+
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+
+    const oldS = baseScale * zoom;
+    const mx = MAP_WIDTH / 2 + (sx - size.width / 2 - pan.x) / oldS;
+    const my = MAP_HEIGHT / 2 + (sy - size.height / 2 - pan.y) / oldS;
+
+    const factor = e.deltaY < 0 ? 1.18 : 0.85;
+    const nextZoom = Math.min(12, Math.max(0.85, zoom * factor));
+    const newS = baseScale * nextZoom;
+
+    setZoom(nextZoom);
+    setPan({
+      x: sx - size.width / 2 - (mx - MAP_WIDTH / 2) * newS,
+      y: sy - size.height / 2 - (my - MAP_HEIGHT / 2) * newS,
+    });
+  };
+
+  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0) return;
+    setIsDragging(true);
+    dragOrigin.current = {
+      x: e.clientX,
+      y: e.clientY,
+      panX: pan.x,
+      panY: pan.y,
+      moved: false,
+    };
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (isDragging) {
+      const dx = e.clientX - dragOrigin.current.x;
+      const dy = e.clientY - dragOrigin.current.y;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+        dragOrigin.current.moved = true;
+      }
+      setPan({
+        x: dragOrigin.current.panX + dx,
+        y: dragOrigin.current.panY + dy,
+      });
+      return;
+    }
+    const tid = hitTestTerritory(e.clientX, e.clientY);
+    if (tid !== hoveredId) setHoveredId(tid);
+  };
+
+  const dispatchProvinceAttack = (fromId: string, toId: string) => {
+    const t = gameState.territories[fromId];
+    if (!t) return;
+    const alreadyQueued = gameState.pendingOrders
+      .filter((o) => o.fromId === fromId)
+      .reduce((acc, o) => acc + o.troops, 0);
+    const avail = Math.max(0, t.troops - 1 - alreadyQueued);
+    if (avail <= 0) return;
+    const troops = Math.max(1, Math.round(avail * attackRatio));
+    onProvinceOrder(fromId, toId, troops);
+  };
+
+  const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0) return;
+    const wasMoved = dragOrigin.current.moved;
+    setIsDragging(false);
+    if (wasMoved) return;
+
+    const tid = hitTestTerritory(e.clientX, e.clientY);
+    if (!tid) return;
+
+    if (!editorPaintMode && targetingFromId && activeNeighbors.has(tid)) {
+      dispatchProvinceAttack(targetingFromId, tid);
+      onCancelTargeting();
+      return;
+    }
+
+    onSelectTerritory(tid);
+  };
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    if (editorPaintMode || !activeSourceId) return;
+    const tid = hitTestTerritory(e.clientX, e.clientY);
+    if (tid && activeNeighbors.has(tid)) {
+      dispatchProvinceAttack(activeSourceId, tid);
+    }
+  };
+
+  const resetCamera = () => {
+    setZoom(1.04);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const hoveredStatic = hoveredId ? WORLD_MAP.byId[hoveredId] : null;
+  const hoveredState = hoveredId ? gameState.territories[hoveredId] : null;
+  const hoveredOwner = hoveredState ? gameState.nations[hoveredState.ownerId] : null;
+  const hoveredOverlord = hoveredOwner?.overlordId ? gameState.nations[hoveredOwner.overlordId] : null;
+  const hoveredTerrain = hoveredStatic ? TERRAIN_DEFS[hoveredStatic.terrain] : null;
+
+  const selectedStatic = selectedTerritoryId ? WORLD_MAP.byId[selectedTerritoryId] : null;
+  const selectedOwned = Boolean(
+    selectedTerritoryId && player && gameState.territories[selectedTerritoryId]?.ownerId === player.id
+  );
+  const selectedQueued = selectedTerritoryId
+    ? gameState.pendingOrders.filter((o) => o.fromId === selectedTerritoryId).reduce((a, o) => a + o.troops, 0)
+    : 0;
+  const selectedAvail = selectedTerritoryId
+    ? Math.max(0, (gameState.territories[selectedTerritoryId]?.troops ?? 0) - 1 - selectedQueued)
+    : 0;
+
+  return (
+    <div ref={containerRef} className="relative w-full h-full bg-[#073c68] overflow-hidden select-none">
+      <canvas
+        ref={canvasRef}
+        className={`w-full h-full block ${
+          isDragging ? 'cursor-grabbing' : targetingFromId ? 'cursor-crosshair' : 'cursor-pointer'
+        }`}
+        onWheel={handleWheel}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={() => {
+          setIsDragging(false);
+          setHoveredId(null);
+        }}
+        onContextMenu={handleContextMenu}
+      />
+
+      {/* Targeting Banner */}
+      {targetingFromId && (
+        <div className="absolute top-20 left-1/2 -translate-x-1/2 z-20 glass-panel px-4 py-2 rounded-full flex items-center gap-2 text-xs text-rose-200 border-rose-400/50">
+          <Crosshair className="w-4 h-4 text-rose-400 animate-pulse" />
+          <span>
+            Click any highlighted province bordering{' '}
+            <strong className="text-white">{WORLD_MAP.byId[targetingFromId]?.name}</strong> to attack or march (Esc to cancel)
+          </span>
+        </div>
+      )}
+
+      {/* Floating Province Attack Bar when own province is selected */}
+      {!editorPaintMode && selectedOwned && selectedStatic && !targetingFromId && (
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 glass-panel rounded-2xl px-3.5 py-2 flex flex-wrap items-center gap-3 max-w-[92vw]">
+          <div className="flex items-center gap-1.5 text-xs">
+            <Swords className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            <span className="text-slate-200">
+              <strong className="text-amber-200">{selectedStatic.name}</strong>
+              <span className="text-slate-400 hidden md:inline"> — Right-click any red/blue neighbor to attack/march</span>
+            </span>
+          </div>
+          <div className="flex items-center gap-1 border-l border-slate-700 pl-2.5">
+            {[0.25, 0.5, 0.75, 0.9].map((r) => (
+              <button
+                key={r}
+                onClick={() => onChangeAttackRatio(r)}
+                className={`px-2 py-0.5 rounded text-[11px] font-semibold tabular-nums transition ${
+                  Math.abs(attackRatio - r) < 0.05
+                    ? 'bg-rose-500/30 text-rose-200 border border-rose-400/60'
+                    : 'bg-slate-900/80 text-slate-400 hover:text-white'
+                }`}
+              >
+                {Math.round(r * 100)}%
+              </button>
+            ))}
+            <span className="text-[11px] text-amber-300 font-bold ml-1 tabular-nums">
+              ({Math.max(0, Math.round(selectedAvail * attackRatio))} troops)
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Hover Tooltip */}
+      {hoveredStatic && hoveredState && hoveredOwner && (
+        <div className="pointer-events-none absolute top-20 right-4 z-20 glass-panel rounded-xl px-3.5 py-2.5 w-64 space-y-1.5">
+          <div className="flex items-center gap-2">
+            <FlagImage
+              flag={hoveredOwner.flag}
+              alt={hoveredOwner.name}
+              className="w-8 h-5 rounded object-cover border border-white/20"
+              fallbackColor={hoveredOwner.color}
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-white truncate">{hoveredStatic.name}</div>
+              <div className="text-[11px] text-slate-300 truncate">
+                {hoveredOwner.name} · {hoveredStatic.countryName}
+              </div>
+            </div>
+          </div>
+          {hoveredTerrain && (
+            <div className="flex items-center justify-between text-[10px] px-2 py-0.5 rounded bg-slate-900/80 border border-slate-700/70">
+              <span className="flex items-center gap-1.5 text-slate-200">
+                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: hoveredTerrain.color }} />
+                {hoveredTerrain.label}
+              </span>
+              <span className="text-amber-300">{hoveredTerrain.bonusText}</span>
+            </div>
+          )}
+          {hoveredOverlord && (
+            <div className="text-[10px] px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/30 text-cyan-200">
+              Vassal of {hoveredOverlord.name}
+            </div>
+          )}
+          {activeSourceId && activeNeighbors.has(hoveredStatic.id) && (
+            <div className="text-[10px] font-semibold text-rose-300">
+              {isSeaCrossing(activeSourceId, hoveredStatic.id) ? '⚓ Sea Invasion: ' : '⚔ Bordering: '}
+              Right-click to {hoveredOwner.id === player?.id ? 'reinforce' : 'attack'}
+            </div>
+          )}
+          <div className="grid grid-cols-3 gap-1 pt-1 border-t border-slate-700/60 text-[10px] text-slate-300 tabular-nums">
+            <div>Troops: {hoveredState.troops}</div>
+            <div>Econ: {hoveredState.economy}</div>
+            <div>Fort: Lv.{hoveredState.fortLevel}</div>
+          </div>
+        </div>
+      )}
+
+      {/* Map Mode Switcher + Terrain Legend + Zoom Controls */}
+      <div className="absolute bottom-4 left-4 z-20 flex flex-col gap-2">
+        {mapMode === 'terrain' && (
+          <div className="glass-panel rounded-xl px-3 py-2 flex flex-wrap gap-2.5 max-w-md">
+            {Object.values(TERRAIN_DEFS).map((td) => (
+              <div key={td.id} className="flex items-center gap-1.5 text-[10px] text-slate-200">
+                <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: td.color }} />
+                <span>{td.label}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="glass-panel rounded-xl p-1 flex items-center gap-1">
+          {[
+            { id: 'political' as MapMode, label: 'Political', icon: Globe },
+            { id: 'diplomatic' as MapMode, label: 'Vassals', icon: Shield },
+            { id: 'military' as MapMode, label: 'Military', icon: Swords },
+            { id: 'economy' as MapMode, label: 'Economy', icon: Coins },
+            { id: 'terrain' as MapMode, label: 'Terrain', icon: Mountain },
+          ].map((m) => {
+            const Icon = m.icon;
+            const active = mapMode === m.id;
+            return (
+              <button
+                key={m.id}
+                onClick={() => onChangeMapMode(m.id)}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition ${
+                  active
+                    ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{m.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-1">
+          <div className="glass-panel rounded-xl p-1 flex items-center gap-1">
+            <button
+              onClick={() => setZoom((z) => Math.min(12, z * 1.25))}
+              className="p-1.5 rounded-lg text-slate-300 hover:bg-white/10"
+              title="Zoom In"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => setZoom((z) => Math.max(0.85, z * 0.8))}
+              className="p-1.5 rounded-lg text-slate-300 hover:bg-white/10"
+              title="Zoom Out"
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+            <button
+              onClick={resetCamera}
+              className="p-1.5 rounded-lg text-slate-300 hover:bg-white/10"
+              title="Reset Map Camera"
+            >
+              <Maximize2 className="w-4 h-4" />
+            </button>
+          </div>
+          <span className="text-[11px] text-slate-300 glass-subtle px-2.5 py-1 rounded-lg tabular-nums">
+            {Math.round(zoom * 100)}%
+          </span>
+          <MapSettingsPopover settings={displaySettings} onChange={onChangeDisplaySettings} />
+        </div>
+      </div>
+    </div>
+  );
+};

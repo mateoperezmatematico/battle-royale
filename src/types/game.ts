@@ -1,0 +1,254 @@
+export type CustomFlagLayout =
+  | 'horizontal-tricolor'
+  | 'vertical-tricolor'
+  | 'horizontal-bicolor'
+  | 'vertical-bicolor'
+  | 'nordic-cross'
+  | 'centered-cross'
+  | 'saltire'
+  | 'diagonal'
+  | 'quartered'
+  | 'canton'
+  | 'chevron'
+  | 'rising-sun'
+  | 'solid';
+
+export type CustomFlagEmblem =
+  | 'none'
+  | 'star'
+  | 'stars-arc'
+  | 'eagle'
+  | 'crown'
+  | 'crescent'
+  | 'sun'
+  | 'shield'
+  | 'swords'
+  | 'laurel'
+  | 'fleur'
+  | 'anchor'
+  | 'compass'
+  | 'gear-hammer';
+
+export interface CustomFlagConfig {
+  layout: CustomFlagLayout;
+  primaryColor: string;
+  secondaryColor: string;
+  tertiaryColor: string;
+  emblem: CustomFlagEmblem;
+  emblemColor: string;
+  emblemScale?: number;
+}
+
+export type FlagSpec =
+  | { kind: 'niemela'; id: string; name?: string; rev?: string }
+  | { kind: 'custom'; config: CustomFlagConfig; name?: string }
+  | { kind: 'url'; url: string; name?: string };
+
+export type GovernmentId =
+  | 'empire'
+  | 'republic'
+  | 'kingdom'
+  | 'federation'
+  | 'grand_duchy'
+  | 'peoples_republic'
+  | 'trade_league'
+  | 'shogunate'
+  | 'caliphate'
+  | 'confederation';
+
+export type TraitId =
+  | 'iron_discipline'
+  | 'master_of_puppets'
+  | 'maritime_hegemony'
+  | 'golden_treasury'
+  | 'fortress_mentality'
+  | 'blitz_logistics'
+  | 'diplomatic_corps'
+  | 'industrial_engine';
+
+export type VassalStance = 'aggressive' | 'defensive' | 'supportive';
+export type AiPersonality = 'expansionist' | 'balanced' | 'mercantile' | 'defensive';
+export type DifficultyLevel = 'relaxed' | 'balanced' | 'hard';
+export type MapMode = 'political' | 'diplomatic' | 'military' | 'economy' | 'terrain';
+export type TerrainType = 'plains' | 'mountains' | 'forest' | 'desert' | 'tundra' | 'urban' | 'coastal';
+
+export interface MapDisplaySettings {
+  preset: 'standard' | 'clean' | 'minimal' | 'tactical' | 'custom';
+  provinceBorders: 'crisp' | 'subtle' | 'zoom-only';
+  showEmpireNames: boolean;
+  showProvinceNames: boolean;
+  showSeaLanes: 'all' | 'selected' | 'none';
+  showGrid: boolean;
+  mapBadges: 'all' | 'capitals' | 'selected-only';
+  oceanStyle: 'maritime' | 'midnight';
+}
+
+export interface TerritoryStatic {
+  id: string;
+  iso2: string; // country ISO2 (for backward compat & national flag fallback)
+  countryIso2: string;
+  countryName: string;
+  regionFlagId?: string;
+  terrain: TerrainType;
+  name: string;
+  continent: string;
+  pathD: string;
+  centroid: [number, number];
+  area: number;
+  landNeighbors: string[];
+  seaNeighbors: string[];
+  baseEconomy: number;
+  baseManpower: number;
+  lat: number;
+  lon: number;
+  path2d?: Path2D;
+}
+
+export interface TerritoryState {
+  id: string;
+  ownerId: string;
+  troops: number;
+  economy: number; // 1..20
+  barracks: number; // 0..5
+  fortLevel: number; // 0..5
+}
+
+export interface Nation {
+  id: string;
+  name: string;
+  color: string;
+  flag: FlagSpec;
+  government: GovernmentId;
+  motto: string;
+  traits: TraitId[];
+  capitalId: string | null;
+  treasury: number;
+  manpower: number;
+  techLevel: number;
+  stability: number; // 0..100
+  isPlayer: boolean;
+  isEliminated: boolean;
+
+  // Vassalage
+  overlordId: string | null;
+  tributeRate: number; // 0.10 | 0.25 | 0.45
+  loyalty: number; // 0..100
+  vassalStance: VassalStance;
+  syncColorWithOverlord: boolean;
+
+  // Diplomacy
+  allies: string[];
+  atWarWith: string[];
+  truces: Record<string, number>; // nationId -> turn when truce expires
+  tradePacts: string[];
+  relations: Record<string, number>; // -100..100
+  aiPersonality: AiPersonality;
+}
+
+export interface PendingOrder {
+  id: string;
+  nationId: string;
+  fromId: string;
+  toId: string;
+  troops: number;
+  isSeaCrossing: boolean;
+}
+
+export interface BattleArrow {
+  id: string;
+  fromId: string;
+  toId: string;
+  attackerId: string;
+  defenderId: string;
+  attackerTroops: number;
+  defenderTroops: number;
+  won: boolean;
+  color: string;
+}
+
+export type TurnEventKind =
+  | 'war'
+  | 'peace'
+  | 'conquest'
+  | 'vassal'
+  | 'alliance'
+  | 'economy'
+  | 'rebellion'
+  | 'system';
+
+export interface TurnEvent {
+  id: string;
+  turn: number;
+  kind: TurnEventKind;
+  text: string;
+  nationIds?: string[];
+  focusTerritoryId?: string;
+}
+
+export interface ScenarioNationTemplate {
+  id: string;
+  name: string;
+  color: string;
+  flag: FlagSpec;
+  government: GovernmentId;
+  motto: string;
+  traits?: TraitId[];
+  capitalIso2?: string;
+  capitalProvinceId?: string;
+  capitalLonLat?: [number, number];
+  territoryIso2s?: string[];
+  provinceIds?: string[];
+  provinceFilter?: (t: TerritoryStatic) => boolean;
+  startingTreasury?: number;
+  startingManpower?: number;
+  startingTech?: number;
+  troopsPerTerritory?: number;
+  economyBoost?: number;
+  overlordId?: string | null;
+  tributeRate?: number;
+  loyalty?: number;
+  vassalStance?: VassalStance;
+  allies?: string[];
+  atWarWith?: string[];
+  aiPersonality?: AiPersonality;
+}
+
+export interface ScenarioDef {
+  id: string;
+  title: string;
+  era: string;
+  startYear: number;
+  monthsPerTurn: number;
+  subtitle: string;
+  description: string;
+  featuredNationIds: string[];
+  isShattered?: boolean;
+  nations: ScenarioNationTemplate[];
+}
+
+export interface NationCustomizationPatch {
+  name?: string;
+  color?: string;
+  flag?: FlagSpec;
+  government?: GovernmentId;
+  motto?: string;
+  traits?: TraitId[];
+  syncColorWithOverlord?: boolean;
+}
+
+export interface GameState {
+  scenarioId: string;
+  scenarioTitle: string;
+  turn: number;
+  startYear: number;
+  monthsPerTurn: number;
+  difficulty: DifficultyLevel;
+  playerNationId: string;
+  territories: Record<string, TerritoryState>;
+  nations: Record<string, Nation>;
+  pendingOrders: PendingOrder[];
+  lastTurnBattles: BattleArrow[];
+  events: TurnEvent[];
+  victoryAchieved: boolean;
+  sandboxContinued: boolean;
+}
