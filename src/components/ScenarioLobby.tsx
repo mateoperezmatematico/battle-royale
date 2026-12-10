@@ -13,7 +13,7 @@ import type { DifficultyLevel, GameState, NationCustomizationPatch, ScenarioDef 
 import { SCENARIOS, instantiateScenario } from '../data/scenarios';
 import { GOVERNMENTS } from '../data/governments';
 import { MAP_HEIGHT, MAP_WIDTH, WORLD_MAP } from '../data/worldMap';
-import { getNationEconomy, getVassalsOf } from '../engine/selectors';
+import { getNationEconomy, getVassalsOf, countUnclaimedTerritories } from '../engine/selectors';
 import { FlagImage } from './FlagImage';
 import { CountryCustomizerModal } from './CountryCustomizerModal';
 
@@ -77,13 +77,17 @@ const ScenarioPreviewCanvas: React.FC<ScenarioPreviewCanvasProps> = ({
       const ownerId = previewState.territories[t.id]?.ownerId;
       const owner = ownerId ? previewState.nations[ownerId] : null;
       const selected = owner?.id === activePlayerId;
-      ctx.globalAlpha = selected ? 1.0 : 0.86;
-      ctx.fillStyle = owner?.color ?? '#1e293b';
+      ctx.globalAlpha = !owner ? 0.78 : selected ? 1.0 : 0.86;
+      ctx.fillStyle = owner?.color ?? '#3a4659';
       ctx.fill(t.path2d);
 
       // Always-visible province border
       ctx.globalAlpha = 1;
-      ctx.strokeStyle = selected ? 'rgba(254, 240, 138, 0.85)' : 'rgba(10, 18, 34, 0.72)';
+      ctx.strokeStyle = selected
+        ? 'rgba(254, 240, 138, 0.85)'
+        : !owner
+          ? 'rgba(10, 18, 34, 0.55)'
+          : 'rgba(10, 18, 34, 0.72)';
       ctx.lineWidth = (selected ? 1.1 : 0.65) / s;
       ctx.stroke(t.path2d);
     }
@@ -134,7 +138,8 @@ interface ScenarioLobbyProps {
     playerNationId: string,
     overrides: Record<string, NationCustomizationPatch>,
     difficulty: DifficultyLevel,
-    openEditorImmediately?: boolean
+    openEditorImmediately?: boolean,
+    unclaimedRest?: boolean
   ) => void;
 }
 
@@ -146,6 +151,9 @@ export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
   const [selectedScenarioId, setSelectedScenarioId] = useState<string>('ww1-1914');
   const [selectedNationId, setSelectedNationId] = useState<string>('GER');
   const [difficulty, setDifficulty] = useState<DifficultyLevel>('balanced');
+  const [unclaimedRest, setUnclaimedRest] = useState<boolean>(
+    Boolean(SCENARIOS.find((s) => s.id === 'ww1-1914')?.defaultUnclaimedRest)
+  );
   const [nationSearch, setNationSearch] = useState('');
   const [customOverrides, setCustomOverrides] = useState<Record<string, NationCustomizationPatch>>({});
   const [editingCustom, setEditingCustom] = useState(false);
@@ -157,16 +165,20 @@ export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
 
   // Build live preview state for map & accurate nation list
   const previewState = useMemo(() => {
-    return instantiateScenario(scenario, selectedNationId, customOverrides, difficulty);
-  }, [scenario, selectedNationId, customOverrides, difficulty]);
+    return instantiateScenario(scenario, selectedNationId, customOverrides, difficulty, {
+      unclaimedRest,
+    });
+  }, [scenario, selectedNationId, customOverrides, difficulty, unclaimedRest]);
 
   const previewBorderPath = useMemo(() => {
-    const ownerMap: Record<string, string> = {};
+    const ownerMap: Record<string, string | null> = {};
     for (const [tid, ts] of Object.entries(previewState.territories)) {
       ownerMap[tid] = ts.ownerId;
     }
     return WORLD_MAP.buildNationBorderPath(ownerMap);
   }, [previewState.territories]);
+
+  const unclaimedCount = useMemo(() => countUnclaimedTerritories(previewState), [previewState]);
 
   const activePlayerNation = previewState.nations[previewState.playerNationId];
 
@@ -174,6 +186,7 @@ export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
     setSelectedScenarioId(sc.id);
     const defaultPick = sc.featuredNationIds[0] ?? 'US';
     setSelectedNationId(defaultPick);
+    setUnclaimedRest(Boolean(sc.defaultUnclaimedRest));
     setCustomOverrides({});
     setNationSearch('');
   };
@@ -230,7 +243,7 @@ export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
           )}
           <button
             onClick={() =>
-              onStartScenario(scenario, activePlayerNation.id, customOverrides, difficulty, true)
+              onStartScenario(scenario, activePlayerNation.id, customOverrides, difficulty, true, unclaimedRest)
             }
             className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold transition"
           >
@@ -286,13 +299,23 @@ export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
           </div>
 
           {/* Interactive Canvas Map Preview */}
-          <div className="glass-panel rounded-2xl p-2 bg-[#073c68] overflow-hidden">
+          <div className="glass-panel rounded-2xl p-2 bg-[#073c68] overflow-hidden space-y-1.5">
             <ScenarioPreviewCanvas
               previewState={previewState}
               previewBorderPath={previewBorderPath}
               activePlayerId={activePlayerNation.id}
               onPickNation={setSelectedNationId}
             />
+            {unclaimedCount > 0 && (
+              <div className="flex items-center justify-between px-2 py-1 rounded-lg bg-slate-950/75 text-[11px] text-slate-300 tabular-nums">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-[#3a4659] border border-slate-500 inline-block" />
+                  {Object.keys(previewState.nations).length} nations ·{' '}
+                  <strong className="text-amber-300">{unclaimedCount}</strong> unclaimed provinces
+                </span>
+                <span className="text-[10px] text-slate-400">Colonizable frontier</span>
+              </div>
+            )}
           </div>
 
           {/* Country Search List */}
@@ -421,6 +444,39 @@ export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
                 Customize Flag, Color &amp; Traits
               </button>
 
+              {!scenario.isShattered && (
+                <div>
+                  <div className="text-[11px] text-slate-400 mb-1.5">Unassigned Land</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      onClick={() => setUnclaimedRest(false)}
+                      className={`py-1.5 px-2 rounded-lg text-xs font-medium border transition ${
+                        !unclaimedRest
+                          ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Fill Countries
+                    </button>
+                    <button
+                      onClick={() => setUnclaimedRest(true)}
+                      className={`py-1.5 px-2 rounded-lg text-xs font-medium border transition ${
+                        unclaimedRest
+                          ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Unclaimed Land
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    {unclaimedRest
+                      ? 'Non-scenario regions start empty and can be colonized by troops or outposts.'
+                      : 'Unassigned regions spawn as independent minor countries.'}
+                  </p>
+                </div>
+              )}
+
               <div>
                 <div className="text-[11px] text-slate-400 mb-1.5">Campaign Difficulty</div>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -442,7 +498,9 @@ export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
             </div>
 
             <button
-              onClick={() => onStartScenario(scenario, activePlayerNation.id, customOverrides, difficulty)}
+              onClick={() =>
+                onStartScenario(scenario, activePlayerNation.id, customOverrides, difficulty, false, unclaimedRest)
+              }
               className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-extrabold text-sm shadow-lg shadow-amber-500/25 transition"
             >
               <Play className="w-4 h-4 fill-current" />

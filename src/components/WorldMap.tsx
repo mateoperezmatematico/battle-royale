@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Coins, Crosshair, Globe, Maximize2, Minus, Mountain, Plus, Shield, Swords } from 'lucide-react';
+import { Coins, Compass, Crosshair, Globe, Maximize2, Minus, Mountain, Plus, Shield, Swords } from 'lucide-react';
 import type { FlagSpec, GameState, MapDisplaySettings, MapMode } from '../types/game';
 import { MAP_HEIGHT, MAP_WIDTH, WORLD_MAP, getAllNeighbors, isSeaCrossing } from '../data/worldMap';
 import { TERRAIN_DEFS } from '../engine/selectors';
@@ -212,7 +212,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
   }, [focusTrigger]);
 
   const ownerById = useMemo(() => {
-    const map: Record<string, string> = {};
+    const map: Record<string, string | null> = {};
     for (const [tid, ts] of Object.entries(gameState.territories)) {
       map[tid] = ts.ownerId;
     }
@@ -440,11 +440,20 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     for (const t of WORLD_MAP.territories) {
       if (!t.path2d) continue;
       const tState = gameState.territories[t.id];
-      const owner = tState && gameState.nations[tState.ownerId];
+      const owner = tState && tState.ownerId ? gameState.nations[tState.ownerId] : null;
 
-      let fillStyle: string | CanvasPattern = '#1e293b';
+      let fillStyle: string | CanvasPattern = '#3a4659';
       if (mapMode === 'terrain') {
         fillStyle = TERRAIN_DEFS[t.terrain]?.color ?? '#65a30d';
+      } else if (tState && !owner) {
+        if (mapMode === 'economy') {
+          const ratio = Math.min(1, tState.economy / 16);
+          fillStyle = `rgb(${Math.round(18 + (1 - ratio) * 20)},${Math.round(65 + ratio * 155)},${Math.round(70 + ratio * 55)})`;
+        } else if (mapMode === 'diplomatic' || mapMode === 'military') {
+          fillStyle = '#1f2937';
+        } else {
+          fillStyle = '#3a4659';
+        }
       } else if (tState && owner) {
         if (mapMode === 'economy') {
           const ratio = Math.min(1, tState.economy / 16);
@@ -468,7 +477,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       }
 
       const dimForTargeting = isTargeting && targetingFromId !== t.id && !activeNeighbors.has(t.id);
-      ctx.globalAlpha = dimForTargeting ? 0.56 : hoveredId === t.id ? 1.0 : 0.92;
+      ctx.globalAlpha = dimForTargeting ? 0.56 : hoveredId === t.id ? 1.0 : !owner ? 0.82 : 0.92;
       ctx.fillStyle = fillStyle;
       ctx.fill(t.path2d);
 
@@ -490,15 +499,17 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       ctx.stroke(nationBorderPath2D);
     }
 
-    // 5. Tactical Province Selection & Adjacent Attack/Move Highlights
+    // 5. Tactical Province Selection & Adjacent Attack/Move/Colonize Highlights
     if (!editorPaintMode && activeSourceId) {
       for (const nid of activeNeighbors) {
         const nt = WORLD_MAP.byId[nid];
-        const nOwner = gameState.territories[nid]?.ownerId;
-        if (!nt?.path2d || !nOwner) continue;
+        const nState = gameState.territories[nid];
+        if (!nt?.path2d || !nState) continue;
+        const nOwner = nState.ownerId;
         const friendly = nOwner === player?.id;
-        const ally = player?.allies.includes(nOwner);
-        ctx.strokeStyle = friendly ? '#38bdf8' : ally ? '#34d399' : '#f43f5e';
+        const unclaimed = nOwner === null;
+        const ally = nOwner ? player?.allies.includes(nOwner) : false;
+        ctx.strokeStyle = friendly ? '#38bdf8' : unclaimed ? '#fbbf24' : ally ? '#34d399' : '#f43f5e';
         ctx.lineWidth = 2.4 / s;
         ctx.stroke(nt.path2d);
       }
@@ -589,13 +600,15 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       drawArrowHead(ctx, fromC[0], fromC[1], toC[0], toC[1], 7 / s, col);
     }
 
-    // 10. Pending Player Province Orders (Crimson Attacks vs Sky-Blue Marches)
+    // 10. Pending Player Province Orders (Crimson Attacks, Amber Colonization, Sky-Blue Marches)
     for (const ord of gameState.pendingOrders) {
       const fromC = WORLD_MAP.byId[ord.fromId]?.centroid;
       const toC = WORLD_MAP.byId[ord.toId]?.centroid;
       if (!fromC || !toC) continue;
-      const isHostile = gameState.territories[ord.toId]?.ownerId !== ord.nationId;
-      const col = isHostile ? '#fb7185' : '#38bdf8';
+      const targetOwner = gameState.territories[ord.toId]?.ownerId ?? null;
+      const isFriendly = targetOwner === ord.nationId;
+      const isUnclaimed = targetOwner === null;
+      const col = isFriendly ? '#38bdf8' : isUnclaimed ? '#fbbf24' : '#fb7185';
 
       ctx.strokeStyle = col;
       ctx.lineWidth = 2.8 / s;
@@ -622,7 +635,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       ctx.font = `700 ${9.5 * badgeScale}px Inter, system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`${isHostile ? '⚔' : ''}${ord.troops}`, mx, my);
+      ctx.fillText(`${isFriendly ? '' : isUnclaimed ? '⚑' : '⚔'}${ord.troops}`, mx, my);
     }
 
     // 11. Capital Flag Badges & Strategic Troop Pills
@@ -676,13 +689,15 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     // Non-capital troop pills (selected, neighbors, player frontline, or zoomed in)
     for (const t of WORLD_MAP.territories) {
       const tState = gameState.territories[t.id];
-      const owner = tState && gameState.nations[tState.ownerId];
-      if (!tState || !owner || owner.capitalId === t.id) continue;
+      if (!tState) continue;
+      const owner = tState.ownerId ? gameState.nations[tState.ownerId] : null;
+      if (owner && owner.capitalId === t.id) continue;
 
       const isNeighbor = activeNeighbors.has(t.id);
       const isFront = playerFrontlineIds.has(t.id);
-      const show =
-        displaySettings.mapBadges === 'all'
+      const show = !owner
+        ? selectedTerritoryId === t.id || isNeighbor || hoveredId === t.id
+        : displaySettings.mapBadges === 'all'
           ? selectedTerritoryId === t.id ||
             hoveredId === t.id ||
             isNeighbor ||
@@ -697,21 +712,23 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       drawRoundedRect(ctx, cx - pw / 2, cy - ph / 2, pw, ph, 5 * badgeScale);
       ctx.fillStyle = '#09111e';
       ctx.fill();
-      ctx.strokeStyle = isNeighbor
-        ? owner.id === player?.id
-          ? '#38bdf8'
-          : '#f43f5e'
-        : owner.isPlayer
-          ? '#facc15'
-          : 'rgba(255,255,255,0.45)';
+      ctx.strokeStyle = !owner
+        ? '#fbbf24'
+        : isNeighbor
+          ? owner.id === player?.id
+            ? '#38bdf8'
+            : '#f43f5e'
+          : owner.isPlayer
+            ? '#facc15'
+            : 'rgba(255,255,255,0.45)';
       ctx.lineWidth = (isNeighbor ? 1.4 : 0.9) / s;
       ctx.stroke();
 
-      ctx.fillStyle = '#f8fafc';
+      ctx.fillStyle = !owner ? '#fde68a' : '#f8fafc';
       ctx.font = `700 ${8.2 * badgeScale}px Inter, system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(String(tState.troops), cx, cy);
+      ctx.fillText(!owner ? '⚑' : String(tState.troops), cx, cy);
     }
 
     ctx.restore();
@@ -835,7 +852,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
 
   const hoveredStatic = hoveredId ? WORLD_MAP.byId[hoveredId] : null;
   const hoveredState = hoveredId ? gameState.territories[hoveredId] : null;
-  const hoveredOwner = hoveredState ? gameState.nations[hoveredState.ownerId] : null;
+  const hoveredOwner = hoveredState?.ownerId ? gameState.nations[hoveredState.ownerId] : null;
   const hoveredOverlord = hoveredOwner?.overlordId ? gameState.nations[hoveredOwner.overlordId] : null;
   const hoveredTerrain = hoveredStatic ? TERRAIN_DEFS[hoveredStatic.terrain] : null;
 
@@ -886,7 +903,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
             <Swords className="w-3.5 h-3.5 text-rose-400 shrink-0" />
             <span className="text-slate-200">
               <strong className="text-amber-200">{selectedStatic.name}</strong>
-              <span className="text-slate-400 hidden md:inline"> — Right-click any red/blue neighbor to attack/march</span>
+              <span className="text-slate-400 hidden md:inline"> — Right-click any red/amber/blue neighbor to attack, colonize, or march</span>
             </span>
           </div>
           <div className="flex items-center gap-1 border-l border-slate-700 pl-2.5">
@@ -911,19 +928,25 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       )}
 
       {/* Hover Tooltip */}
-      {hoveredStatic && hoveredState && hoveredOwner && (
+      {hoveredStatic && hoveredState && (
         <div className="pointer-events-none absolute top-20 right-4 z-20 glass-panel rounded-xl px-3.5 py-2.5 w-64 space-y-1.5">
           <div className="flex items-center gap-2">
-            <FlagImage
-              flag={hoveredOwner.flag}
-              alt={hoveredOwner.name}
-              className="w-8 h-5 rounded object-cover border border-white/20"
-              fallbackColor={hoveredOwner.color}
-            />
+            {hoveredOwner ? (
+              <FlagImage
+                flag={hoveredOwner.flag}
+                alt={hoveredOwner.name}
+                className="w-8 h-5 rounded object-cover border border-white/20"
+                fallbackColor={hoveredOwner.color}
+              />
+            ) : (
+              <div className="w-8 h-5 rounded bg-slate-800 border border-slate-600 flex items-center justify-center shrink-0">
+                <Compass className="w-3.5 h-3.5 text-amber-300" />
+              </div>
+            )}
             <div className="min-w-0">
               <div className="text-xs font-bold text-white truncate">{hoveredStatic.name}</div>
               <div className="text-[11px] text-slate-300 truncate">
-                {hoveredOwner.name} · {hoveredStatic.countryName}
+                {hoveredOwner ? `${hoveredOwner.name} · ${hoveredStatic.countryName}` : `Unclaimed Land · ${hoveredStatic.countryName}`}
               </div>
             </div>
           </div>
@@ -942,15 +965,20 @@ export const WorldMap: React.FC<WorldMapProps> = ({
             </div>
           )}
           {activeSourceId && activeNeighbors.has(hoveredStatic.id) && (
-            <div className="text-[10px] font-semibold text-rose-300">
-              {isSeaCrossing(activeSourceId, hoveredStatic.id) ? '⚓ Sea Invasion: ' : '⚔ Bordering: '}
-              Right-click to {hoveredOwner.id === player?.id ? 'reinforce' : 'attack'}
+            <div
+              className={`text-[10px] font-semibold ${
+                !hoveredOwner ? 'text-amber-300' : hoveredOwner.id === player?.id ? 'text-sky-300' : 'text-rose-300'
+              }`}
+            >
+              {!hoveredOwner
+                ? `${isSeaCrossing(activeSourceId, hoveredStatic.id) ? '⚓ Sea Frontier: ' : '⚑ Frontier: '}Right-click to colonize`
+                : `${isSeaCrossing(activeSourceId, hoveredStatic.id) ? '⚓ Sea Invasion: ' : '⚔ Bordering: '}Right-click to ${hoveredOwner.id === player?.id ? 'reinforce' : 'attack'}`}
             </div>
           )}
           <div className="grid grid-cols-3 gap-1 pt-1 border-t border-slate-700/60 text-[10px] text-slate-300 tabular-nums">
-            <div>Troops: {hoveredState.troops}</div>
+            <div>{hoveredOwner ? `Troops: ${hoveredState.troops}` : 'Unclaimed'}</div>
             <div>Econ: {hoveredState.economy}</div>
-            <div>Fort: Lv.{hoveredState.fortLevel}</div>
+            <div>{hoveredOwner ? `Fort: Lv.${hoveredState.fortLevel}` : '0 Troops'}</div>
           </div>
         </div>
       )}
