@@ -1163,10 +1163,11 @@ export const SCENARIOS: ScenarioDef[] = [
     era: '117 AD — Antiquity',
     startYear: 117,
     monthsPerTurn: 6,
-    subtitle: 'Hadrian’s Wall to the Euphrates — Rome, Caledonia, Parthia & Han',
+    subtitle: 'Rome, Caledonia, Parthia, Han & Aksum amidst vast unclaimed frontiers',
     description:
-      'Command the Roman Empire from Britannia (holding England & Wales while Caledonia rules Scotland) to Mesopotamia, clash with Parthia, or unify China as the Han Dynasty.',
+      'Command the Roman Empire from Britannia (holding England & Wales while Caledonia rules Scotland) to Mesopotamia, clash with Parthia, or expand into vast unclaimed frontier lands across Europe, Africa, Asia, and the Americas.',
     featuredNationIds: ['ROME', 'CALEDONIA', 'PARTHIA', 'HAN', 'GERMANIA', 'KUSHAN', 'AKSUM'],
+    defaultUnclaimedRest: true,
     nations: [
       {
         id: 'CALEDONIA',
@@ -1359,11 +1360,16 @@ function findClosestProvinceId(ownedIds: string[], lon: number, lat: number): st
   return best;
 }
 
+export interface InstantiateScenarioOptions {
+  unclaimedRest?: boolean;
+}
+
 export function instantiateScenario(
   scenario: ScenarioDef,
   playerNationId: string,
   customOverrides?: Record<string, NationCustomizationPatch>,
-  difficulty: DifficultyLevel = 'balanced'
+  difficulty: DifficultyLevel = 'balanced',
+  options?: InstantiateScenarioOptions
 ): GameState {
   const territories: Record<string, TerritoryState> = {};
   const nations: Record<string, Nation> = {};
@@ -1460,6 +1466,7 @@ export function instantiateScenario(
   }
 
   // Pass 3: Unassigned provinces
+  const useUnclaimedRest = options?.unclaimedRest ?? Boolean(scenario.defaultUnclaimedRest);
   if (scenario.isShattered) {
     for (const p of WORLD_MAP.territories) {
       if (assignedProvinceIds.has(p.id)) continue;
@@ -1504,6 +1511,18 @@ export function instantiateScenario(
         troops: 20,
         economy: 6,
         barracks: 1,
+        fortLevel: 0,
+      };
+    }
+  } else if (useUnclaimedRest) {
+    for (const p of WORLD_MAP.territories) {
+      if (assignedProvinceIds.has(p.id)) continue;
+      territories[p.id] = {
+        id: p.id,
+        ownerId: null,
+        troops: 0,
+        economy: Math.max(1, Math.round(p.baseEconomy * 0.7)),
+        barracks: 0,
         fortLevel: 0,
       };
     }

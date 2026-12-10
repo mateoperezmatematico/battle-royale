@@ -71,7 +71,7 @@ export function computeAiDecisions(state: GameState): AiTurnDecision {
       const frontline = owned.filter((t) =>
         getAllNeighbors(t.id).some((nid) => {
           const nOwner = state.territories[nid]?.ownerId;
-          return nOwner && nation.atWarWith.includes(nOwner);
+          return Boolean(nOwner && nation.atWarWith.includes(nOwner));
         })
       );
       const pickList = frontline.length > 0 ? frontline : owned;
@@ -81,6 +81,42 @@ export function computeAiDecisions(state: GameState): AiTurnDecision {
         treasury -= maxBuy * 2;
         manpower -= maxBuy;
         recruits.push({ territoryId: recruitTarget.id, amount: maxBuy, costGold: maxBuy * 2 });
+      }
+    }
+
+    // Frontier colonization into adjacent unclaimed land
+    const isDefensiveVassal = isVassal && nation.vassalStance === 'defensive';
+    if (!isDefensiveVassal) {
+      const colonizeChance =
+        nation.aiPersonality === 'expansionist'
+          ? 0.45
+          : nation.aiPersonality === 'balanced'
+            ? 0.3
+            : nation.aiPersonality === 'mercantile'
+              ? 0.22
+              : 0.12;
+      let expeditions = 0;
+      for (const t of owned) {
+        if (expeditions >= 2) break;
+        if (t.troops < 10) continue;
+        const unclaimedNeighbors = getAllNeighbors(t.id).filter(
+          (nid) => state.territories[nid]?.ownerId === null
+        );
+        if (unclaimedNeighbors.length > 0 && Math.random() < colonizeChance) {
+          const toId = unclaimedNeighbors[Math.floor(Math.random() * unclaimedNeighbors.length)];
+          const sendTroops = Math.min(t.troops - 1, Math.max(4, Math.floor(t.troops * 0.45)));
+          if (sendTroops >= 4) {
+            orders.push({
+              id: `ai-col-${nation.id}-${t.id}-${toId}`,
+              nationId: nation.id,
+              fromId: t.id,
+              toId,
+              troops: sendTroops,
+              isSeaCrossing: isSeaCrossing(t.id, toId),
+            });
+            expeditions++;
+          }
+        }
       }
     }
 
@@ -122,14 +158,12 @@ export function computeAiDecisions(state: GameState): AiTurnDecision {
     }
 
     if (nation.atWarWith.length > 0) {
-      const isDefensiveVassal = isVassal && nation.vassalStance === 'defensive';
-
       for (const t of owned) {
         if (t.troops < 10) continue;
         const neighs = getAllNeighbors(t.id);
         const enemyTargets = neighs.filter((nid) => {
           const ownerId = state.territories[nid]?.ownerId;
-          return ownerId && nation.atWarWith.includes(ownerId);
+          return Boolean(ownerId && nation.atWarWith.includes(ownerId));
         });
 
         if (enemyTargets.length > 0 && !isDefensiveVassal) {

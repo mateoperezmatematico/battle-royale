@@ -110,7 +110,7 @@ export interface WorldMapData {
   byId: Record<string, TerritoryStatic>;
   byCountryIso2: Record<string, TerritoryStatic[]>;
   seaLaneSegments: { idA: string; idB: string; x1: number; y1: number; x2: number; y2: number }[];
-  buildNationBorderPath: (ownerById: Record<string, string>) => string;
+  buildNationBorderPath: (ownerById: Record<string, string | null>) => string;
 }
 
 function findNearestProvinceByLonLat(territories: TerritoryStatic[], lon: number, lat: number): TerritoryStatic | null {
@@ -249,7 +249,7 @@ function buildWorldMap(): WorldMapData {
     }
   }
 
-  const buildNationBorderPath = (ownerById: Record<string, string>): string => {
+  const buildNationBorderPath = (ownerById: Record<string, string | null>): string => {
     const borderMesh = mesh(
       topology,
       topology.objects.provinces,
@@ -258,7 +258,7 @@ function buildWorldMap(): WorldMapData {
         const idA = (a.properties as ProvinceProps | undefined)?.id;
         const idB = (b.properties as ProvinceProps | undefined)?.id;
         if (!idA || !idB) return false;
-        return ownerById[idA] !== ownerById[idB];
+        return (ownerById[idA] ?? null) !== (ownerById[idB] ?? null);
       }
     );
     return pathGen(borderMesh) ?? '';

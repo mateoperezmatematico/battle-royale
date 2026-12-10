@@ -67,9 +67,12 @@ function addEvent(
   state.events = [evt, ...state.events].slice(0, 80);
 }
 
+export const COLONIZE_GOLD_COST = 40;
+export const COLONIZE_MANPOWER_COST = 5;
+
 export function recruitTroops(state: GameState, territoryId: string, count: number): GameState {
   const t = state.territories[territoryId];
-  if (!t || count <= 0) return state;
+  if (!t || !t.ownerId || count <= 0) return state;
   const nation = state.nations[t.ownerId];
   if (!nation) return state;
 
@@ -89,7 +92,7 @@ export function buildStructure(
   kind: 'economy' | 'barracks' | 'fort'
 ): GameState {
   const t = state.territories[territoryId];
-  if (!t) return state;
+  if (!t || !t.ownerId) return state;
   const nation = state.nations[t.ownerId];
   if (!nation) return state;
 
@@ -143,6 +146,49 @@ export function relocateCapital(state: GameState, nationId: string, territoryId:
   return next;
 }
 
+export function colonizeProvince(state: GameState, nationId: string, territoryId: string): GameState {
+  const t = state.territories[territoryId];
+  const nation = state.nations[nationId];
+  if (!t || t.ownerId !== null || !nation || nation.isEliminated) return state;
+  if (nation.treasury < COLONIZE_GOLD_COST || nation.manpower < COLONIZE_MANPOWER_COST) return state;
+
+  const hasAdjacentOwned = getAllNeighbors(territoryId).some(
+    (nid) => state.territories[nid]?.ownerId === nationId
+  );
+  if (!hasAdjacentOwned) return state;
+
+  const next = cloneState(state);
+  next.nations[nationId].treasury -= COLONIZE_GOLD_COST;
+  next.nations[nationId].manpower -= COLONIZE_MANPOWER_COST;
+  next.territories[territoryId].ownerId = nationId;
+  next.territories[territoryId].troops = 5;
+  const tName = WORLD_MAP.byId[territoryId]?.name ?? territoryId;
+  addEvent(next, 'conquest', `${nation.name} settled and claimed ${tName}.`, [nationId], territoryId);
+  return checkVictory(next);
+}
+
+export function switchPlayerNation(state: GameState, newNationId: string): GameState {
+  const target = state.nations[newNationId];
+  if (!target || newNationId === state.playerNationId) return state;
+
+  const next = cloneState(state);
+  const oldPlayerId = next.playerNationId;
+  const oldName = next.nations[oldPlayerId]?.name ?? 'Previous Nation';
+  next.playerNationId = newNationId;
+  for (const n of Object.values(next.nations)) {
+    n.isPlayer = n.id === newNationId;
+  }
+  next.pendingOrders = next.pendingOrders.filter((o) => o.nationId !== oldPlayerId);
+  addEvent(
+    next,
+    'system',
+    `Command transferred from ${oldName} to ${target.name}.`,
+    [newNationId],
+    target.capitalId ?? undefined
+  );
+  return next;
+}
+
 export function queueOrder(
   state: GameState,
   fromId: string,
@@ -151,7 +197,7 @@ export function queueOrder(
 ): GameState {
   const fromT = state.territories[fromId];
   const toT = state.territories[toId];
-  if (!fromT || !toT || troops <= 0) return state;
+  if (!fromT || !fromT.ownerId || !toT || troops <= 0) return state;
   if (!getAllNeighbors(fromId).includes(toId)) return state;
 
   const nation = state.nations[fromT.ownerId];
@@ -167,8 +213,8 @@ export function queueOrder(
 
   const next = cloneState(state);
   const targetOwner = toT.ownerId;
-  // Auto-declare war if attacking non-friendly nation without war state (only if not allied and not our overlord/vassal)
-  if (targetOwner !== nation.id) {
+  // Auto-declare war if attacking a claimed non-friendly nation without war state
+  if (targetOwner !== null && targetOwner !== nation.id) {
     const targetNation = next.nations[targetOwner];
     const isSameRealm = targetNation?.overlordId === nation.id || nation.overlordId === targetOwner;
     if (!isSameRealm && !nation.atWarWith.includes(targetOwner)) {
@@ -669,7 +715,7 @@ export function resolveTurn(state: GameState): GameState {
 
   for (const b of ai.builds) {
     const t = next.territories[b.territoryId];
-    const n = t && next.nations[t.ownerId];
+    const n = t && t.ownerId ? next.nations[t.ownerId] : null;
     if (n && n.treasury >= b.cost) {
       n.treasury -= b.cost;
       if (b.kind === 'economy') t.economy = Math.min(20, t.economy + 1);
@@ -680,7 +726,7 @@ export function resolveTurn(state: GameState): GameState {
 
   for (const r of ai.recruits) {
     const t = next.territories[r.territoryId];
-    const n = t && next.nations[t.ownerId];
+    const n = t && t.ownerId ? next.nations[t.ownerId] : null;
     if (n && n.treasury >= r.costGold && n.manpower >= r.amount) {
       n.treasury -= r.costGold;
       n.manpower -= r.amount;
@@ -700,7 +746,8 @@ export function resolveTurn(state: GameState): GameState {
   const allOrders: PendingOrder[] = [...next.pendingOrders, ...ai.orders];
   next.pendingOrders = [];
 
-  // 2a. Execute friendly troop transfers first, and collect hostile assaults grouped by (attackerId, toId)
+  // 2a. Execute friendly troop transfers first, collect unclaimed expeditions, and group hostile assaults
+  const unclaimedGroups = new Map<string, Map<string, PendingOrder[]>>();
   const assaultGroups = new Map<string, PendingOrder[]>();
 
   for (const ord of allOrders) {
@@ -717,6 +764,21 @@ export function resolveTurn(state: GameState): GameState {
       continue;
     }
 
+    if (toT.ownerId === null) {
+      let byNation = unclaimedGroups.get(ord.toId);
+      if (!byNation) {
+        byNation = new Map<string, PendingOrder[]>();
+        unclaimedGroups.set(ord.toId, byNation);
+      }
+      let grp = byNation.get(ord.nationId);
+      if (!grp) {
+        grp = [];
+        byNation.set(ord.nationId, grp);
+      }
+      grp.push(ord);
+      continue;
+    }
+
     const key = `${ord.nationId}::${ord.toId}`;
     let grp = assaultGroups.get(key);
     if (!grp) {
@@ -726,15 +788,110 @@ export function resolveTurn(state: GameState): GameState {
     grp.push(ord);
   }
 
+  // 2b-unclaimed. Resolve frontier colonization & unclaimed province races
+  for (const [toId, byNation] of unclaimedGroups.entries()) {
+    const toT = next.territories[toId];
+    if (!toT || toT.ownerId !== null) continue;
+
+    const contenders: {
+      nationId: string;
+      troops: number;
+      power: number;
+      contributors: { fromId: string; sent: number }[];
+    }[] = [];
+
+    for (const [nid, ordersForNation] of byNation.entries()) {
+      const nation = next.nations[nid];
+      if (!nation || nation.isEliminated) continue;
+      let troops = 0;
+      let power = 0;
+      const contributors: { fromId: string; sent: number }[] = [];
+
+      for (const ord of ordersForNation) {
+        const fromT = next.territories[ord.fromId];
+        if (!fromT || fromT.ownerId !== nid) continue;
+        const sendCount = Math.min(ord.troops, Math.max(0, fromT.troops - 1));
+        if (sendCount <= 0) continue;
+        fromT.troops -= sendCount;
+        troops += sendCount;
+        power += computeAttackPower(nation, sendCount, ord.isSeaCrossing, ord.fromId);
+        contributors.push({ fromId: ord.fromId, sent: sendCount });
+      }
+
+      if (troops > 0) {
+        contenders.push({ nationId: nid, troops, power, contributors });
+      }
+    }
+
+    if (contenders.length === 0) continue;
+
+    contenders.sort((a, b) => b.power - a.power);
+    const winner = contenders[0];
+    const winnerNation = next.nations[winner.nationId];
+    if (!winnerNation) continue;
+
+    toT.ownerId = winner.nationId;
+    toT.fortLevel = 0;
+
+    let survivors = winner.troops;
+    if (contenders.length > 1) {
+      const second = contenders[1];
+      const ratio = second.power / Math.max(1, winner.power);
+      survivors = Math.max(1, Math.round(winner.troops * (1 - ratio * 0.6)));
+    }
+    toT.troops = survivors;
+
+    for (const c of contenders) {
+      const cNation = next.nations[c.nationId];
+      const won = c.nationId === winner.nationId;
+      for (const contrib of c.contributors) {
+        next.lastTurnBattles.push({
+          id: `col-${c.nationId}-${contrib.fromId}-${toId}`,
+          fromId: contrib.fromId,
+          toId,
+          attackerId: c.nationId,
+          defenderId: 'UNCLAIMED',
+          attackerTroops: contrib.sent,
+          defenderTroops: 0,
+          won,
+          color: cNation?.color ?? '#fbbf24',
+        });
+      }
+    }
+
+    const tName = WORLD_MAP.byId[toId]?.name ?? toId;
+    const involvesPlayer = contenders.some((c) => next.nations[c.nationId]?.isPlayer);
+    if (involvesPlayer) {
+      if (contenders.length === 1) {
+        addEvent(
+          next,
+          'conquest',
+          `${winnerNation.name} claimed the unclaimed province of ${tName} (${winner.troops} troops).`,
+          [winner.nationId],
+          toId
+        );
+      } else {
+        addEvent(
+          next,
+          'conquest',
+          `Frontier clash at ${tName}: ${winnerNation.name} outmatched rival expeditions and claimed the province.`,
+          contenders.map((c) => c.nationId),
+          toId
+        );
+      }
+    }
+  }
+
   // 2b. Resolve coordinated multi-province assaults per target province
   for (const grp of assaultGroups.values()) {
     const attackerId = grp[0].nationId;
     const toId = grp[0].toId;
     const toT = next.territories[toId];
     const attacker = next.nations[attackerId];
-    const defender = toT && next.nations[toT.ownerId];
-    if (!toT || !attacker || !defender) continue;
-    if (toT.ownerId === attackerId) continue;
+    const oldOwnerId = toT?.ownerId ?? null;
+    const defender = oldOwnerId ? next.nations[oldOwnerId] : null;
+    if (!toT || !oldOwnerId || !attacker || !defender) continue;
+    if (oldOwnerId === attackerId) continue;
     if (!attacker.atWarWith.includes(defender.id)) continue;
 
     let totalTroopsSent = 0;
@@ -777,7 +934,6 @@ export function resolveTurn(state: GameState): GameState {
     if (won) {
       const ratio = defPower / Math.max(1, totalAtkPower);
       const survivors = Math.max(2, Math.round(totalTroopsSent * (1 - ratio * 0.72)));
-      const oldOwnerId = toT.ownerId;
       toT.ownerId = attacker.id;
       toT.troops = survivors;
       toT.fortLevel = Math.max(0, toT.fortLevel - 1);

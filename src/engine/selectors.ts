@@ -81,6 +81,7 @@ export function formatGameDate(startYear: number, turn: number, monthsPerTurn: n
 export function buildOwnershipIndex(state: GameState): Map<string, TerritoryState[]> {
   const map = new Map<string, TerritoryState[]>();
   for (const t of Object.values(state.territories)) {
+    if (!t.ownerId) continue;
     let list = map.get(t.ownerId);
     if (!list) {
       list = [];
@@ -89,6 +90,14 @@ export function buildOwnershipIndex(state: GameState): Map<string, TerritoryStat
     list.push(t);
   }
   return map;
+}
+
+export function countUnclaimedTerritories(state: GameState): number {
+  let count = 0;
+  for (const t of Object.values(state.territories)) {
+    if (!t.ownerId) count++;
+  }
+  return count;
 }
 
 export function getNationTerritories(state: GameState, nationId: string): TerritoryState[] {

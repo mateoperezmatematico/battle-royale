@@ -104,9 +104,11 @@ export interface TerritoryStatic {
   path2d?: Path2D;
 }
 
+export const UNCLAIMED_BRUSH_ID = '__UNCLAIMED__';
+
 export interface TerritoryState {
   id: string;
-  ownerId: string;
+  ownerId: string | null;
   troops: number;
   economy: number; // 1..20
   barracks: number; // 0..5
@@ -223,6 +225,7 @@ export interface ScenarioDef {
   description: string;
   featuredNationIds: string[];
   isShattered?: boolean;
+  defaultUnclaimedRest?: boolean;
   nations: ScenarioNationTemplate[];
 }
 
