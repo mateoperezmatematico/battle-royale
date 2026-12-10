@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Crown, Trophy } from 'lucide-react';
-import type {
-  DifficultyLevel,
-  FlagSpec,
-  GameState,
-  MapDisplaySettings,
-  MapMode,
-  Nation,
-  NationCustomizationPatch,
-  ScenarioDef,
+import {
+  UNCLAIMED_BRUSH_ID,
+  type DifficultyLevel,
+  type FlagSpec,
+  type GameState,
+  type MapDisplaySettings,
+  type MapMode,
+  type Nation,
+  type NationCustomizationPatch,
+  type ScenarioDef,
 } from './types/game';
 import { deriveVassalColor, instantiateScenario } from './data/scenarios';
 import {
@@ -16,6 +17,7 @@ import {
   breakAlliance,
   buildStructure,
   cancelOrder,
+  colonizeProvince,
   declareIndependence,
   declareWar,
   demandVassalization,
@@ -34,9 +36,11 @@ import {
   setVassalTribute,
   signTradePact,
   subsidizeVassal,
+  switchPlayerNation,
   updateNationCustomization,
   upgradeTech,
 } from './engine/gameEngine';
+import { getNationTerritories } from './engine/selectors';
 import { ScenarioLobby } from './components/ScenarioLobby';
 import { WorldMap } from './components/WorldMap';
 import { TopHud } from './components/TopHud';
@@ -46,6 +50,7 @@ import { CountryCustomizerModal } from './components/CountryCustomizerModal';
 import { VassalManagerModal } from './components/VassalManagerModal';
 import { PeaceTreatyModal } from './components/PeaceTreatyModal';
 import { ScenarioEditorBar } from './components/ScenarioEditorBar';
+import { SwitchNationModal } from './components/SwitchNationModal';
 import { FlagImage } from './components/FlagImage';
 import { DEFAULT_MAP_DISPLAY_SETTINGS } from './components/MapSettingsPopover';
 
@@ -97,6 +102,7 @@ export function App() {
     preselectTerritory?: string | null;
   }>({ open: false });
   const [peaceTargetId, setPeaceTargetId] = useState<string | null>(null);
+  const [showSwitchNationModal, setShowSwitchNationModal] = useState(false);
 
   // Map Editor
   const [editorMode, setEditorMode] = useState(false);
@@ -118,9 +124,12 @@ export function App() {
     playerNationId: string,
     overrides: Record<string, NationCustomizationPatch>,
     difficulty: DifficultyLevel,
-    openEditorImmediately = false
+    openEditorImmediately = false,
+    unclaimedRest?: boolean
   ) => {
-    const initial = instantiateScenario(scenario, playerNationId, overrides, difficulty);
+    const initial = instantiateScenario(scenario, playerNationId, overrides, difficulty, {
+      unclaimedRest,
+    });
     setGameState(initial);
     const player = initial.nations[initial.playerNationId];
     setSelectedTerritoryId(player?.capitalId ?? null);
@@ -181,45 +190,167 @@ export function App() {
         setCustomizingNationId(null);
         setPeaceTargetId(null);
         setVassalModalOpts({ open: false });
-      } else if (e.code === 'Space' && !customizingNationId && !peaceTargetId && !vassalModalOpts.open) {
+        setShowSwitchNationModal(false);
+      } else if (
+        e.code === 'Space' &&
+        !customizingNationId &&
+        !peaceTargetId &&
+        !vassalModalOpts.open &&
+        !showSwitchNationModal &&
+        !editorMode
+      ) {
         e.preventDefault();
         handleEndTurn();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gameState, customizingNationId, peaceTargetId, vassalModalOpts.open, handleEndTurn]);
+  }, [gameState, customizingNationId, peaceTargetId, vassalModalOpts.open, showSwitchNationModal, editorMode, handleEndTurn]);
+
+  const handleSwitchPlayerNation = useCallback(
+    (newNationId: string) => {
+      if (!gameState) return;
+      const target = gameState.nations[newNationId];
+      if (!target) return;
+      setGameState((prev) => (prev ? switchPlayerNation(prev, newNationId) : prev));
+      setTargetingFromId(null);
+      setPeaceTargetId(null);
+      setShowSwitchNationModal(false);
+      const owned = getNationTerritories(gameState, newNationId);
+      const focusId =
+        target.capitalId && gameState.territories[target.capitalId]?.ownerId === newNationId
+          ? target.capitalId
+          : owned[0]?.id ?? null;
+      if (focusId) {
+        setSelectedTerritoryId(focusId);
+        setFocusTrigger((prev) => ({ territoryId: focusId, nonce: (prev?.nonce ?? 0) + 1 }));
+      } else {
+        setSelectedTerritoryId(null);
+      }
+      showToast(`Now playing as ${target.name}!`);
+    },
+    [gameState, showToast]
+  );
 
   const handleSelectOrPaintTerritory = (territoryId: string) => {
     if (!gameState) return;
-    if (editorMode && paintNationId && gameState.nations[paintNationId]) {
-      setGameState((prev) => {
-        if (!prev) return prev;
-        const targetNation = prev.nations[paintNationId];
-        const nextTerritories = {
-          ...prev.territories,
-          [territoryId]: { ...prev.territories[territoryId], ownerId: paintNationId },
-        };
-        const nextNations = { ...prev.nations };
-        if (targetNation.isEliminated || !targetNation.capitalId) {
-          nextNations[paintNationId] = {
-            ...targetNation,
-            isEliminated: false,
-            capitalId: territoryId,
+    if (editorMode) {
+      if (paintNationId === UNCLAIMED_BRUSH_ID) {
+        setGameState((prev) => {
+          if (!prev) return prev;
+          const prevT = prev.territories[territoryId];
+          if (!prevT) return prev;
+          const oldOwnerId = prevT.ownerId;
+          const nextTerritories = {
+            ...prev.territories,
+            [territoryId]: { ...prevT, ownerId: null, troops: 0, barracks: 0, fortLevel: 0 },
           };
-        }
-        return { ...prev, territories: nextTerritories, nations: nextNations };
-      });
-      return;
+          const nextNations = { ...prev.nations };
+          if (oldOwnerId && nextNations[oldOwnerId]?.capitalId === territoryId) {
+            const remaining = Object.values(nextTerritories).find((t) => t.ownerId === oldOwnerId);
+            nextNations[oldOwnerId] = {
+              ...nextNations[oldOwnerId],
+              capitalId: remaining ? remaining.id : null,
+            };
+          }
+          const nextOrders = prev.pendingOrders.filter(
+            (o) => o.fromId !== territoryId && o.toId !== territoryId
+          );
+          return { ...prev, territories: nextTerritories, nations: nextNations, pendingOrders: nextOrders };
+        });
+        return;
+      }
+
+      if (paintNationId && gameState.nations[paintNationId]) {
+        setGameState((prev) => {
+          if (!prev) return prev;
+          const prevT = prev.territories[territoryId];
+          if (!prevT) return prev;
+          const oldOwnerId = prevT.ownerId;
+          const targetNation = prev.nations[paintNationId];
+          const nextTerritories = {
+            ...prev.territories,
+            [territoryId]: {
+              ...prevT,
+              ownerId: paintNationId,
+              troops: Math.max(prevT.troops, 10),
+            },
+          };
+          const nextNations = { ...prev.nations };
+          if (oldOwnerId && oldOwnerId !== paintNationId && nextNations[oldOwnerId]?.capitalId === territoryId) {
+            const remaining = Object.values(nextTerritories).find((t) => t.ownerId === oldOwnerId);
+            nextNations[oldOwnerId] = {
+              ...nextNations[oldOwnerId],
+              capitalId: remaining ? remaining.id : null,
+            };
+          }
+          if (targetNation.isEliminated || !targetNation.capitalId) {
+            nextNations[paintNationId] = {
+              ...targetNation,
+              isEliminated: false,
+              capitalId: territoryId,
+            };
+          }
+          return { ...prev, territories: nextTerritories, nations: nextNations };
+        });
+        return;
+      }
     }
     setSelectedTerritoryId(territoryId);
   };
+
+  const handleClearMapToUnclaimed = useCallback(() => {
+    setGameState((prev) => {
+      if (!prev) return prev;
+      const nextTerritories: typeof prev.territories = {};
+      for (const [tid, ts] of Object.entries(prev.territories)) {
+        nextTerritories[tid] = { ...ts, ownerId: null, troops: 0, barracks: 0, fortLevel: 0 };
+      }
+      const nextNations: typeof prev.nations = {};
+      for (const [nid, n] of Object.entries(prev.nations)) {
+        nextNations[nid] = { ...n, capitalId: null };
+      }
+      return {
+        ...prev,
+        territories: nextTerritories,
+        nations: nextNations,
+        pendingOrders: [],
+        lastTurnBattles: [],
+      };
+    });
+    setSelectedTerritoryId(null);
+    showToast('Map cleared to unclaimed land. Paint provinces before clicking Play Map.');
+  }, [showToast]);
+
+  const handleExitEditorMode = useCallback(() => {
+    if (!gameState) {
+      setEditorMode(false);
+      return;
+    }
+    const playerOwned = getNationTerritories(gameState, gameState.playerNationId);
+    if (playerOwned.length > 0) {
+      setEditorMode(false);
+      return;
+    }
+    const fallbackOwner = Object.values(gameState.territories).find((t) => t.ownerId)?.ownerId;
+    if (!fallbackOwner) {
+      showToast('Paint at least one province for a nation before playing!');
+      return;
+    }
+    const switched = switchPlayerNation(gameState, fallbackOwner);
+    setGameState(switched);
+    setEditorMode(false);
+    showToast(
+      `Previous player owned 0 provinces — switched to ${switched.nations[fallbackOwner].name}.`
+    );
+  }, [gameState, showToast]);
 
   const handleCreateEditorNation = (opts: {
     name: string;
     color: string;
     flag: FlagSpec;
     overlordId: string | null;
+    setAsPlayer?: boolean;
   }) => {
     if (!gameState) return;
     const newId = `ED_${Date.now().toString(36).toUpperCase()}`;
@@ -240,7 +371,7 @@ export function App() {
       manpower: 180,
       techLevel: 1,
       stability: 85,
-      isPlayer: false,
+      isPlayer: Boolean(opts.setAsPlayer),
       isEliminated: false,
       overlordId: opts.overlordId,
       tributeRate: 0.25,
@@ -255,9 +386,27 @@ export function App() {
       aiPersonality: 'balanced',
     };
 
-    setGameState((prev) => (prev ? { ...prev, nations: { ...prev.nations, [newId]: created } } : prev));
+    setGameState((prev) => {
+      if (!prev) return prev;
+      const nextNations = { ...prev.nations };
+      if (opts.setAsPlayer) {
+        for (const [k, v] of Object.entries(nextNations)) {
+          nextNations[k] = { ...v, isPlayer: false };
+        }
+      }
+      nextNations[newId] = created;
+      return {
+        ...prev,
+        playerNationId: opts.setAsPlayer ? newId : prev.playerNationId,
+        nations: nextNations,
+      };
+    });
     setPaintNationId(newId);
-    showToast(`Created ${opts.name}! Click territories on the map to assign them.`);
+    showToast(
+      opts.setAsPlayer
+        ? `Created ${opts.name} as Player! Click provinces on the map to paint your realm.`
+        : `Created ${opts.name}! Click territories on the map to assign them.`
+    );
   };
 
   const handleExportScenario = () => {
@@ -328,10 +477,15 @@ export function App() {
         onOpenVassalManager={() => setVassalModalOpts({ open: true, createMode: false, preselectTerritory: null })}
         onUpgradeTech={() => setGameState((prev) => (prev ? upgradeTech(prev, prev.playerNationId) : prev))}
         onToggleEditorMode={() => {
-          setEditorMode((v) => !v);
-          setPaintNationId(player.id);
-          setTargetingFromId(null);
+          if (editorMode) {
+            handleExitEditorMode();
+          } else {
+            setEditorMode(true);
+            setPaintNationId(player.id);
+            setTargetingFromId(null);
+          }
         }}
+        onOpenSwitchNation={() => setShowSwitchNationModal(true)}
         onSaveGame={handleSaveGame}
         onReturnToLobby={() => {
           setAutoPlay(false);
@@ -345,9 +499,12 @@ export function App() {
           activePaintNationId={paintNationId || player.id}
           onSelectPaintNation={setPaintNationId}
           onCreateCustomNation={handleCreateEditorNation}
+          onSwitchPlayerNation={handleSwitchPlayerNation}
+          onOpenSwitchNationModal={() => setShowSwitchNationModal(true)}
+          onClearMapToUnclaimed={handleClearMapToUnclaimed}
           onExportScenario={handleExportScenario}
           onImportScenario={handleImportScenario}
-          onPlayNow={() => setEditorMode(false)}
+          onPlayNow={handleExitEditorMode}
         />
       )}
 
@@ -415,6 +572,11 @@ export function App() {
           onDeclareIndependence={() =>
             setGameState((prev) => (prev ? declareIndependence(prev, prev.playerNationId) : prev))
           }
+          onSwitchPlayerNation={handleSwitchPlayerNation}
+          onColonizeProvince={(tid) => {
+            setGameState((prev) => (prev ? colonizeProvince(prev, prev.playerNationId, tid) : prev));
+            showToast(`Established outpost in ${tid}!`);
+          }}
         />
       )}
 
@@ -498,6 +660,15 @@ export function App() {
             showToast(res.summary);
           }}
           onClose={() => setPeaceTargetId(null)}
+        />
+      )}
+
+      {showSwitchNationModal && (
+        <SwitchNationModal
+          gameState={gameState}
+          allowEmptyNations={editorMode}
+          onSelectNation={handleSwitchPlayerNation}
+          onClose={() => setShowSwitchNationModal(false)}
         />
       )}
 

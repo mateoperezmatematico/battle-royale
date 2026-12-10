@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeftRight,
   Building2,
   Castle,
+  Compass,
   Crosshair,
   Crown,
+  Flag,
   Flame,
   Handshake,
   Heart,
@@ -17,6 +20,7 @@ import {
 import type { GameState } from '../types/game';
 import { GOVERNMENTS } from '../data/governments';
 import { WORLD_MAP, getAllNeighbors, isSeaCrossing } from '../data/worldMap';
+import { COLONIZE_GOLD_COST, COLONIZE_MANPOWER_COST } from '../engine/gameEngine';
 import {
   TERRAIN_DEFS,
   getNationEconomy,
@@ -49,6 +53,8 @@ interface TerritoryPanelProps {
   onSignTradePact: (targetId: string) => void;
   onDemandVassalization: (targetId: string) => void;
   onDeclareIndependence: () => void;
+  onSwitchPlayerNation: (nationId: string) => void;
+  onColonizeProvince: (territoryId: string) => void;
 }
 
 export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
@@ -74,25 +80,18 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
   onSignTradePact,
   onDemandVassalization,
   onDeclareIndependence,
+  onSwitchPlayerNation,
+  onColonizeProvince,
 }) => {
   const staticT = WORLD_MAP.byId[territoryId];
   const tState = gameState.territories[territoryId];
   if (!staticT || !tState) return null;
 
-  const owner = gameState.nations[tState.ownerId];
+  const owner = tState.ownerId ? gameState.nations[tState.ownerId] : null;
   const player = gameState.nations[gameState.playerNationId];
-  if (!owner || !player) return null;
+  if (!player) return null;
 
-  const isOwned = owner.id === player.id;
-  const isVassalOfPlayer = owner.overlordId === player.id;
-  const isPlayerVassalOfOwner = player.overlordId === owner.id;
-  const isAtWar = player.atWarWith.includes(owner.id);
-  const isAlly = player.allies.includes(owner.id);
-  const hasTrade = player.tradePacts.includes(owner.id);
-
-  const playerVassals = getVassalsOf(gameState, player.id);
-  const ownerEcon = getNationEconomy(gameState, owner.id);
-  const gov = GOVERNMENTS[owner.government];
+  const neighborIds = getAllNeighbors(territoryId);
   const queuedFromHere = gameState.pendingOrders.filter((o) => o.fromId === territoryId);
   const queuedOut = queuedFromHere.reduce((acc, o) => acc + o.troops, 0);
   const availableToSend = Math.max(0, tState.troops - 1 - queuedOut);
@@ -105,7 +104,146 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
     setSendAmount(Math.max(1, Math.floor(availableToSend * 0.6)));
   }, [territoryId, availableToSend]);
 
-  const neighborIds = getAllNeighbors(territoryId);
+  if (!owner) {
+    const adjacentOwned = neighborIds.filter((nid) => gameState.territories[nid]?.ownerId === player.id);
+    const canAffordOutpost = player.treasury >= COLONIZE_GOLD_COST && player.manpower >= COLONIZE_MANPOWER_COST;
+
+    return (
+      <aside className="absolute top-20 left-3 bottom-24 z-20 w-80 max-w-[calc(100vw-24px)] glass-panel rounded-2xl flex flex-col overflow-hidden">
+        <div className="p-3.5 border-b border-amber-500/20 bg-slate-950/60 flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-11 h-7 rounded bg-slate-800 border border-slate-600 flex items-center justify-center shrink-0">
+              <Compass className="w-4 h-4 text-amber-300" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="font-display text-sm font-bold text-amber-100 truncate">{staticT.name}</h3>
+              <div className="text-xs text-amber-300/90 truncate">Unclaimed Frontier</div>
+              <div className="text-[10px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+                <span>{staticT.countryName}</span>
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-slate-800/90 text-amber-300">
+                  <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: TERRAIN_DEFS[staticT.terrain].color }} />
+                  {TERRAIN_DEFS[staticT.terrain].label} ({TERRAIN_DEFS[staticT.terrain].bonusText})
+                </span>
+              </div>
+            </div>
+          </div>
+          <button onClick={onClose} className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+          <div className="grid grid-cols-4 gap-1.5 text-center glass-subtle rounded-xl p-2 tabular-nums">
+            <div>
+              <div className="text-[10px] text-slate-400">Troops</div>
+              <div className="text-sm font-bold text-slate-300">0</div>
+            </div>
+            <div>
+              <div className="text-[10px] text-slate-400">Economy</div>
+              <div className="text-sm font-bold text-emerald-300">{tState.economy}</div>
+            </div>
+            <div>
+              <div className="text-[10px] text-slate-400">Barracks</div>
+              <div className="text-sm font-bold text-slate-400">0</div>
+            </div>
+            <div>
+              <div className="text-[10px] text-slate-400">Fort</div>
+              <div className="text-sm font-bold text-slate-400">0</div>
+            </div>
+          </div>
+
+          <div className="glass-subtle rounded-xl p-3 space-y-2.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+              <Flag className="w-3.5 h-3.5 text-amber-400" />
+              Frontier Colonization
+            </div>
+
+            {adjacentOwned.length > 0 ? (
+              <>
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  Your borders reach this unclaimed region. Establish an outpost immediately or march an expedition from a bordering province.
+                </p>
+
+                <button
+                  disabled={!canAffordOutpost}
+                  onClick={() => onColonizeProvince(territoryId)}
+                  className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold disabled:opacity-40 transition"
+                >
+                  <Flag className="w-3.5 h-3.5" />
+                  Establish Outpost ({COLONIZE_GOLD_COST}g · {COLONIZE_MANPOWER_COST} MP)
+                </button>
+
+                <div className="space-y-1 pt-1 border-t border-slate-800">
+                  <div className="text-[10px] text-slate-400 font-semibold">March &amp; Claim (Next Turn):</div>
+                  {adjacentOwned.map((adjId) => {
+                    const adjStat = WORLD_MAP.byId[adjId];
+                    const adjState = gameState.territories[adjId];
+                    const adjQueued = gameState.pendingOrders
+                      .filter((o) => o.fromId === adjId)
+                      .reduce((a, o) => a + o.troops, 0);
+                    const avail = Math.max(0, (adjState?.troops ?? 0) - 1 - adjQueued);
+                    const sendCount = Math.max(1, Math.floor(avail * 0.5));
+                    return (
+                      <button
+                        key={adjId}
+                        disabled={avail <= 0}
+                        onClick={() => onQueueOrder(adjId, territoryId, sendCount)}
+                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] disabled:opacity-40"
+                      >
+                        <span className="truncate text-slate-200">
+                          {isSeaCrossing(adjId, territoryId) ? '⚓ ' : ''}
+                          From {adjStat?.name ?? adjId}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-semibold tabular-nums">
+                          {avail > 0 ? `Claim (${sendCount})` : 'No troops'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                This territory lies beyond your borders. Expand adjacent to it by land or sea lane to claim or colonize it.
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-[11px] font-semibold text-slate-400">Adjacent Land &amp; Sea Borders</div>
+            <div className="flex flex-wrap gap-1">
+              {neighborIds.map((nid) => {
+                const nStat = WORLD_MAP.byId[nid];
+                if (!nStat) return null;
+                return (
+                  <button
+                    key={nid}
+                    onClick={() => onSelectTerritory(nid)}
+                    className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[10px] text-slate-300"
+                  >
+                    {isSeaCrossing(territoryId, nid) ? '⚓ ' : ''}
+                    {nStat.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
+  const isOwned = owner.id === player.id;
+  const isVassalOfPlayer = owner.overlordId === player.id;
+  const isPlayerVassalOfOwner = player.overlordId === owner.id;
+  const isAtWar = player.atWarWith.includes(owner.id);
+  const isAlly = player.allies.includes(owner.id);
+  const hasTrade = player.tradePacts.includes(owner.id);
+
+  const playerVassals = getVassalsOf(gameState, player.id);
+  const ownerEcon = getNationEconomy(gameState, owner.id);
+  const gov = GOVERNMENTS[owner.government];
+
   const discount = player.traits.includes('golden_treasury') ? 0.85 : 1.0;
   const econCost = Math.round((55 + tState.economy * 8) * discount);
   const barracksCost = Math.round((70 + tState.barracks * 28) * discount);
@@ -262,11 +400,12 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                     {neighborIds.map((nid) => {
                       const nStat = WORLD_MAP.byId[nid];
                       const nState = gameState.territories[nid];
-                      const nOwner = nState && gameState.nations[nState.ownerId];
-                      if (!nStat || !nState || !nOwner) return null;
+                      const nOwner = nState?.ownerId ? gameState.nations[nState.ownerId] : null;
+                      if (!nStat || !nState) return null;
                       const sea = isSeaCrossing(territoryId, nid);
-                      const friendly = nOwner.id === player.id;
-                      const isAllyTarget = player.allies.includes(nOwner.id);
+                      const friendly = nOwner?.id === player.id;
+                      const unclaimed = !nOwner;
+                      const isAllyTarget = nOwner ? player.allies.includes(nOwner.id) : false;
                       return (
                         <button
                           key={nid}
@@ -282,12 +421,14 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                             className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                               friendly
                                 ? 'bg-sky-500/20 text-sky-300'
-                                : isAllyTarget
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'bg-rose-500/20 text-rose-300'
+                                : unclaimed
+                                  ? 'bg-amber-500/20 text-amber-300'
+                                  : isAllyTarget
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-rose-500/20 text-rose-300'
                             }`}
                           >
-                            {friendly ? 'Move' : isAllyTarget ? 'Ally' : `Attack (${nState.troops})`}
+                            {friendly ? 'Move' : unclaimed ? 'Claim' : isAllyTarget ? 'Ally' : `Attack (${nState.troops})`}
                           </span>
                         </button>
                       );
@@ -507,6 +648,14 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                 )}
               </div>
             )}
+
+            <button
+              onClick={() => onSwitchPlayerNation(owner.id)}
+              className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-xs font-semibold text-amber-200 transition"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+              Play as {owner.name}
+            </button>
 
             <button
               onClick={() => onCustomizeNation(owner.id)}

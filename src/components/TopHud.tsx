@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  ArrowLeftRight,
   Bookmark,
   Coins,
   Crown,
@@ -20,6 +21,7 @@ interface TopHudProps {
   onOpenVassalManager: () => void;
   onUpgradeTech: () => void;
   onToggleEditorMode: () => void;
+  onOpenSwitchNation: () => void;
   onSaveGame: () => void;
   onReturnToLobby: () => void;
 }
@@ -31,6 +33,7 @@ export const TopHud: React.FC<TopHudProps> = ({
   onOpenVassalManager,
   onUpgradeTech,
   onToggleEditorMode,
+  onOpenSwitchNation,
   onSaveGame,
   onReturnToLobby,
 }) => {
@@ -47,7 +50,7 @@ export const TopHud: React.FC<TopHudProps> = ({
         <button
           onClick={onOpenCustomizer}
           title="Customize Flag, Color, Name & Traits"
-          className="group flex items-center gap-2.5 pr-3 border-r border-slate-700/70 text-left hover:opacity-95 transition"
+          className="group flex items-center gap-2.5 pr-2 text-left hover:opacity-95 transition"
         >
           <div className="w-11 h-7 rounded overflow-hidden border border-amber-400/60 shadow bg-slate-950 shrink-0 group-hover:scale-105 transition">
             <FlagImage flag={player.flag} alt={player.name} className="w-full h-full object-cover" fallbackColor={player.color} />
@@ -70,8 +73,17 @@ export const TopHud: React.FC<TopHudProps> = ({
           </div>
         </button>
 
+        <button
+          onClick={onOpenSwitchNation}
+          title="Switch Player Country"
+          className="flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-amber-200 text-[11px] font-medium mr-1 transition"
+        >
+          <ArrowLeftRight className="w-3 h-3" />
+          <span className="hidden sm:inline">Switch</span>
+        </button>
+
         {/* Treasury */}
-        <div className="flex items-center gap-1.5 px-2">
+        <div className="flex items-center gap-1.5 px-2 border-l border-slate-700/70">
           <Coins className="w-4 h-4 text-amber-400" />
           <div className="tabular-nums">
             <div className="text-xs font-bold text-slate-100">{player.treasury.toLocaleString()}</div>
