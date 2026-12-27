@@ -163,6 +163,18 @@ export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
     [selectedScenarioId]
   );
 
+  const fullWorldState = useMemo(() => {
+    if (scenario.isShattered) return null;
+    return instantiateScenario(scenario, selectedNationId, undefined, difficulty, {
+      unclaimedRest: true,
+    });
+  }, [scenario, selectedNationId, difficulty]);
+
+  const hasUnassignedFrontiers = useMemo(
+    () => (fullWorldState ? countUnclaimedTerritories(fullWorldState) > 0 : false),
+    [fullWorldState]
+  );
+
   // Build live preview state for map & accurate nation list
   const previewState = useMemo(() => {
     return instantiateScenario(scenario, selectedNationId, customOverrides, difficulty, {
@@ -214,7 +226,7 @@ export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
   const selectedVassals = getVassalsOf(previewState, activePlayerNation.id);
 
   return (
-    <div className="min-h-screen w-screen bg-[#070e1b] text-slate-100 flex flex-col overflow-y-auto">
+    <div className="h-screen w-screen bg-[#070e1b] text-slate-100 flex flex-col overflow-y-auto">
       {/* Top Hero Header */}
       <div className="border-b border-amber-500/20 bg-slate-950/75 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -277,9 +289,16 @@ export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-display text-sm font-bold text-amber-100">{sc.title}</span>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-950/80 border border-slate-700 text-amber-300">
-                      {sc.era}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {sc.defaultUnclaimedRest && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 font-medium">
+                          Unclaimed Frontier
+                        </span>
+                      )}
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-950/80 border border-slate-700 text-amber-300">
+                        {sc.era}
+                      </span>
+                    </div>
                   </div>
                   <p className="text-xs text-slate-300 mt-1">{sc.subtitle}</p>
                 </button>
@@ -290,12 +309,39 @@ export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
 
         {/* Column 2: Interactive Preview Map & Playable Countries */}
         <div className="lg:col-span-5 flex flex-col gap-3">
-          <div className="text-xs font-semibold uppercase tracking-wider text-amber-300/90 flex items-center justify-between">
+          <div className="text-xs font-semibold uppercase tracking-wider text-amber-300/90 flex items-center justify-between gap-2 flex-wrap">
             <span className="flex items-center gap-1.5">
               <Swords className="w-3.5 h-3.5" />
               2. Pick Any Nation on the Map
             </span>
-            <span className="text-[11px] font-normal text-slate-400">Click any territory</span>
+            {!scenario.isShattered && hasUnassignedFrontiers ? (
+              <div className="flex items-center gap-1 bg-slate-900/90 border border-slate-700/80 rounded-lg p-0.5 normal-case tracking-normal">
+                <button
+                  onClick={() => setUnclaimedRest(false)}
+                  className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition ${
+                    !unclaimedRest
+                      ? 'bg-amber-500 text-slate-950 font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Fill Countries
+                </button>
+                <button
+                  onClick={() => setUnclaimedRest(true)}
+                  className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition ${
+                    unclaimedRest
+                      ? 'bg-amber-500 text-slate-950 font-bold'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Unclaimed Land
+                </button>
+              </div>
+            ) : (
+              <span className="text-[11px] font-normal text-emerald-300/90 normal-case tracking-normal">
+                Full World · {Object.keys(previewState.nations).length} Nations
+              </span>
+            )}
           </div>
 
           {/* Interactive Canvas Map Preview */}
@@ -332,7 +378,7 @@ export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
             </div>
 
             <div className="flex-1 max-h-60 overflow-y-auto space-y-1 pr-1">
-              {nationList.slice(0, 60).map((n) => {
+              {nationList.slice(0, 200).map((n) => {
                 const active = n.id === activePlayerNation.id;
                 const terrCount = getNationEconomy(previewState, n.id).territoryCount;
                 return (
@@ -443,39 +489,6 @@ export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
                 <Sparkles className="w-4 h-4" />
                 Customize Flag, Color &amp; Traits
               </button>
-
-              {!scenario.isShattered && (
-                <div>
-                  <div className="text-[11px] text-slate-400 mb-1.5">Unassigned Land</div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      onClick={() => setUnclaimedRest(false)}
-                      className={`py-1.5 px-2 rounded-lg text-xs font-medium border transition ${
-                        !unclaimedRest
-                          ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      Fill Countries
-                    </button>
-                    <button
-                      onClick={() => setUnclaimedRest(true)}
-                      className={`py-1.5 px-2 rounded-lg text-xs font-medium border transition ${
-                        unclaimedRest
-                          ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      Unclaimed Land
-                    </button>
-                  </div>
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    {unclaimedRest
-                      ? 'Non-scenario regions start empty and can be colonized by troops or outposts.'
-                      : 'Unassigned regions spawn as independent minor countries.'}
-                  </p>
-                </div>
-              )}
 
               <div>
                 <div className="text-[11px] text-slate-400 mb-1.5">Campaign Difficulty</div>
