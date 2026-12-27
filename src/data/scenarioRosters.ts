@@ -460,7 +460,7 @@ export const NAPOLEON_EXTRA_NATIONS: ScenarioNationTemplate[] = [
   // Middle East & Asia 1812
   n({ id: 'QAJAR_1812', name: 'Qajar Persia', iso2s: ['IR', 'AM', 'AZ'], flagId: 'qajar-iran', gov: 'empire', color: '#15803d', treasury: 340, manpower: 230, tech: 1, traits: ['fortress_mentality'] }),
   n({ id: 'DIRIYAH_1812', name: 'Emirate of Diriyah', iso2s: ['SA', 'QA', 'KW', 'AE'], flagId: 'emirate-of-diriyah', gov: 'caliphate', color: '#166534', treasury: 280, manpower: 195, tech: 1, ai: 'expansionist' }),
-  n({ id: 'OMAN_1812', name: 'Omani Empire', iso2s: ['OM', 'TZ'], flagId: 'muscat-and-oman', gov: 'kingdom', color: '#dc2626', treasury: 280, manpower: 170, tech: 1, traits: ['maritime_hegemony'] }),
+  n({ id: 'OMAN_1812', name: 'Omani Empire', iso2s: ['OM'], provinceIds: ['TZ_R6', 'TZ_R7', 'KE_R5'], flagId: 'muscat-and-oman', gov: 'kingdom', color: '#dc2626', treasury: 280, manpower: 170, tech: 1, traits: ['maritime_hegemony'] }),
   n({ id: 'DURRANI_1812', name: 'Durrani Empire', iso2s: ['AF', 'PK'], flagId: 'durrani-empire', gov: 'empire', color: '#334155', treasury: 290, manpower: 220, tech: 1, traits: ['fortress_mentality'] }),
   n({
     id: 'BUKHARA_1812',
@@ -493,16 +493,17 @@ export const NAPOLEON_EXTRA_NATIONS: ScenarioNationTemplate[] = [
   n({ id: 'DAINAM_1812', name: 'Đại Nam (Nguyễn)', iso2s: ['VN'], flagId: 'empire-of-vietnam', gov: 'empire', color: '#ca8a04', treasury: 290, manpower: 210, tech: 1 }),
   n({ id: 'SIAM_1812', name: 'Rattanakosin (Siam)', iso2s: ['TH', 'LA', 'KH'], flagId: 'TH_1817', gov: 'kingdom', color: '#4f46e5', treasury: 310, manpower: 215, tech: 1 }),
   n({ id: 'BURMA_1812', name: 'Konbaung Empire', iso2s: ['MM'], flagId: 'konbaung-dynasty', gov: 'empire', color: '#d97706', treasury: 270, manpower: 195, tech: 1 }),
-  n({ id: 'INDIES_1812', name: 'East Indies & Nusantara', iso2s: ['ID', 'BN', 'SR', 'PG', 'FJ', 'SB', 'NC', 'VU'], flagId: 'banten-sultanate', gov: 'trade_league', color: '#e11d48', treasury: 340, manpower: 230, tech: 1, traits: ['maritime_hegemony'] }),
+  n({ id: 'INDIES_1812', name: 'East Indies & Nusantara', iso2s: ['ID', 'BN', 'SR'], flagId: 'banten-sultanate', gov: 'trade_league', color: '#e11d48', treasury: 340, manpower: 230, tech: 1, traits: ['maritime_hegemony'] }),
 
-  // Africa 1812
-  n({ id: 'ALGIERS_1812', name: 'Regency of Algiers', iso2s: ['DZ'], flagId: 'regency-of-algiers', gov: 'grand_duchy', color: '#10b981', overlordId: 'OTT_1812', tributeRate: 0.25, loyalty: 68, treasury: 250, manpower: 170, tech: 1 }),
-  n({ id: 'MOROCCO_1812', name: 'Sultanate of Morocco', iso2s: ['MA', 'EH'], flagId: 'MA', gov: 'kingdom', color: '#dc2626', treasury: 265, manpower: 175, tech: 1 }),
-  n({ id: 'ETH_1812', name: 'Ethiopian Empire', iso2s: ['ET', 'ER', 'DJ', 'SO'], flagId: 'ET_1974', gov: 'empire', color: '#16a34a', treasury: 290, manpower: 225, tech: 1 }),
+  // Africa 1812 (historical cores; Sahara, Congo Basin, interior Africa & Pacific remain unclaimed frontier)
+  n({ id: 'ALGIERS_1812', name: 'Regency of Algiers', provinceFilter: (t) => t.countryIso2 === 'DZ' && t.lat >= 34.0, capitalLonLat: [3.05, 36.75], flagId: 'regency-of-algiers', gov: 'grand_duchy', color: '#10b981', overlordId: 'OTT_1812', tributeRate: 0.25, loyalty: 68, treasury: 250, manpower: 170, tech: 1 }),
+  n({ id: 'MOROCCO_1812', name: 'Sultanate of Morocco', provinceFilter: (t) => t.countryIso2 === 'MA' && t.lat >= 28.0, capitalLonLat: [-6.8, 34.0], flagId: 'MA', gov: 'kingdom', color: '#dc2626', treasury: 265, manpower: 175, tech: 1 }),
+  n({ id: 'ETH_1812', name: 'Ethiopian Empire', provinceFilter: (t) => t.countryIso2 === 'ET' && t.id !== 'ET_R9', capitalLonLat: [37.7, 11.7], flagId: 'ET_1974', gov: 'empire', color: '#16a34a', treasury: 290, manpower: 225, tech: 1 }),
   n({
     id: 'FUNJ_1812',
     name: 'Funj & Darfur Sultanates',
-    iso2s: ['SD', 'SS'],
+    provinceIds: ['SD_R1', 'SD_R2', 'SD_R4', 'SD_R5', 'SD_R7', 'SD_R8'],
+    capitalLonLat: [33.9, 13.0],
     flag: makeCustomBanner('solid', '#1e293b', '#eab308', '#059669', 'crescent', '#fde047', 'Sennar & Darfur'),
     gov: 'kingdom',
     color: '#b45309',
@@ -510,14 +511,15 @@ export const NAPOLEON_EXTRA_NATIONS: ScenarioNationTemplate[] = [
     manpower: 175,
     tech: 1,
   }),
-  n({ id: 'SOKOTO_1812', name: 'Sokoto Caliphate', iso2s: ['NG', 'NE', 'CM'], flagId: 'sokoto-caliphate', gov: 'caliphate', color: '#15803d', treasury: 310, manpower: 245, tech: 1, ai: 'expansionist' }),
-  n({ id: 'BORNU_1812', name: 'Bornu Empire', iso2s: ['TD', 'CF'], flagId: 'bornu-empire', gov: 'empire', color: '#a16207', treasury: 225, manpower: 165, tech: 1 }),
-  n({ id: 'ASHANTI_1812', name: 'Ashanti Empire', iso2s: ['GH', 'CI', 'TG'], flagId: 'ashanti', gov: 'kingdom', color: '#ca8a04', treasury: 270, manpower: 195, tech: 1 }),
-  n({ id: 'WEST_AFRICA_1812', name: 'Dahomey & Sahelian Realms', iso2s: ['BJ', 'BF', 'ML', 'SN', 'GN', 'LR', 'MR'], flagId: 'dahomey', gov: 'kingdom', color: '#ea580c', treasury: 280, manpower: 215, tech: 1 }),
-  n({ id: 'KONGO_1812', name: 'Kingdom of Kongo', iso2s: ['CD', 'CG', 'GA'], flagId: 'kingdom-of-kongo', gov: 'kingdom', color: '#2563eb', treasury: 265, manpower: 205, tech: 1 }),
-  n({ id: 'BUGANDA_1812', name: 'Buganda & Great Lakes', iso2s: ['UG', 'KE', 'RW', 'BI'], flagId: 'buganda', gov: 'kingdom', color: '#7c3aed', treasury: 255, manpower: 195, tech: 1 }),
-  n({ id: 'MERINA_1812', name: 'Merina Kingdom', iso2s: ['MG'], flagId: 'merina-kingdom', gov: 'kingdom', color: '#e11d48', treasury: 230, manpower: 165, tech: 1 }),
-  n({ id: 'ZULU_1812', name: 'Nguni & Rozvi Realms', iso2s: ['ZW', 'ZM', 'MW', 'BW', 'NA', 'LS', 'SZ'], flagId: 'zulu', gov: 'confederation', color: '#b91c1c', treasury: 290, manpower: 220, tech: 1, troops: 12 }),
+  n({ id: 'SOKOTO_1812', name: 'Sokoto Caliphate', provinceFilter: (t) => (t.countryIso2 === 'NG' && t.lat >= 8.0) || (t.countryIso2 === 'CM' && t.lat >= 7.5), capitalLonLat: [5.2, 12.3], flagId: 'sokoto-caliphate', gov: 'caliphate', color: '#15803d', treasury: 310, manpower: 245, tech: 1, ai: 'expansionist' }),
+  n({ id: 'BORNU_1812', name: 'Bornu Empire', provinceIds: ['TD_R2', 'TD_R3', 'NE_R6'], capitalLonLat: [13.1, 15.8], flagId: 'bornu-empire', gov: 'empire', color: '#a16207', treasury: 225, manpower: 165, tech: 1 }),
+  n({ id: 'ASHANTI_1812', name: 'Ashanti Empire', iso2s: ['GH'], flagId: 'ashanti', gov: 'kingdom', color: '#ca8a04', treasury: 270, manpower: 195, tech: 1 }),
+  n({ id: 'DAHOMEY_1812', name: 'Kingdom of Dahomey & Oyo', iso2s: ['BJ'], provinceIds: ['NG_R1', 'NG_R3'], flagId: 'dahomey', gov: 'kingdom', color: '#ea580c', treasury: 230, manpower: 165, tech: 1 }),
+  n({ id: 'SEGOU_1812', name: 'Bambara Empire of Ségou', provinceIds: ['ML_R2', 'ML_R3', 'ML_R5'], capitalLonLat: [-6.5, 13.3], flagId: 'mali-empire', gov: 'empire', color: '#f59e0b', treasury: 230, manpower: 165, tech: 1 }),
+  n({ id: 'KONGO_1812', name: 'Kingdom of Kongo', provinceIds: ['CD_R1', 'CD_R2', 'AO_R2'], capitalLonLat: [14.2, -5.3], flagId: 'kingdom-of-kongo', gov: 'kingdom', color: '#2563eb', treasury: 240, manpower: 170, tech: 1 }),
+  n({ id: 'BUGANDA_1812', name: 'Kingdom of Buganda', provinceIds: ['UG_R1', 'UG_R2'], capitalLonLat: [31.9, 0.3], flagId: 'buganda', gov: 'kingdom', color: '#7c3aed', treasury: 215, manpower: 150, tech: 1 }),
+  n({ id: 'MERINA_1812', name: 'Merina Kingdom', provinceIds: ['MG_R3', 'MG_R5'], capitalLonLat: [46.3, -19.6], flagId: 'merina-kingdom', gov: 'kingdom', color: '#e11d48', treasury: 215, manpower: 150, tech: 1 }),
+  n({ id: 'ZULU_1812', name: 'Zulu & Nguni Kingdoms', provinceIds: ['ZA_NL'], iso2s: ['SZ', 'LS'], capitalLonLat: [30.8, -28.7], flagId: 'zulu', gov: 'kingdom', color: '#b91c1c', treasury: 240, manpower: 175, tech: 1, troops: 13 }),
 ];
 
 // =============================================================================
