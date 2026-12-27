@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Anchor,
   ArrowLeftRight,
   Building2,
   Castle,
@@ -17,14 +18,16 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { GameState } from '../types/game';
+import type { GameState, PendingNavalOrder } from '../types/game';
 import { GOVERNMENTS } from '../data/governments';
 import { WORLD_MAP, getAllNeighbors, isSeaCrossing } from '../data/worldMap';
-import { COLONIZE_GOLD_COST, COLONIZE_MANPOWER_COST } from '../engine/gameEngine';
+import { COLONIZE_GOLD_COST, COLONIZE_MANPOWER_COST, SHIP_TRANSPORT_CAPACITY } from '../engine/gameEngine';
 import {
   TERRAIN_DEFS,
+  getFleetInSeaZone,
   getNationEconomy,
   getRecruitCost,
+  getShipBuildCost,
   getVassalizationAcceptance,
   getVassalsOf,
 } from '../engine/selectors';
@@ -55,6 +58,9 @@ interface TerritoryPanelProps {
   onDeclareIndependence: () => void;
   onSwitchPlayerNation: (nationId: string) => void;
   onColonizeProvince: (territoryId: string) => void;
+  onBuildShips: (territoryId: string, seaZoneId: string, count: number) => void;
+  onSelectSeaZone: (seaZoneId: string) => void;
+  onQueueNavalOrder: (order: Omit<PendingNavalOrder, 'id'>) => void;
 }
 
 export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
@@ -82,6 +88,9 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
   onDeclareIndependence,
   onSwitchPlayerNation,
   onColonizeProvince,
+  onBuildShips,
+  onSelectSeaZone,
+  onQueueNavalOrder,
 }) => {
   const staticT = WORLD_MAP.byId[territoryId];
   const tState = gameState.territories[territoryId];
@@ -99,6 +108,7 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
   const [sendAmount, setSendAmount] = useState(Math.max(1, Math.floor(availableToSend * 0.6)));
   const [recruitAmount, setRecruitAmount] = useState(10);
   const [grantVassalId, setGrantVassalId] = useState('');
+  const [targetSeaZoneId, setTargetSeaZoneId] = useState('');
 
   useEffect(() => {
     setSendAmount(Math.max(1, Math.floor(availableToSend * 0.6)));
@@ -453,6 +463,86 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Naval Port & Shipyard (coastal owned provinces) */}
+            {staticT.adjacentSeaZones.length > 0 && (() => {
+              const activeSz = staticT.adjacentSeaZones.includes(targetSeaZoneId)
+                ? targetSeaZoneId
+                : staticT.adjacentSeaZones[0];
+              const szName = WORLD_MAP.seaZoneById[activeSz]?.name ?? activeSz;
+              const fleet = getFleetInSeaZone(gameState, activeSz, player.id);
+              const sCost1 = getShipBuildCost(player, 1);
+              const sCost3 = getShipBuildCost(player, 3);
+              const freeCap = Math.max(0, fleet.ships * SHIP_TRANSPORT_CAPACITY - fleet.embarkedTroops);
+              const embarkCount = Math.min(availableToSend, freeCap);
+              return (
+                <div className="glass-subtle rounded-xl p-3 space-y-2 border border-sky-500/25">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-sky-200 flex items-center gap-1.5">
+                      <Anchor className="w-3.5 h-3.5 text-sky-400" />
+                      Naval Port &amp; Shipyard
+                    </span>
+                    <button
+                      onClick={() => onSelectSeaZone(activeSz)}
+                      className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 text-sky-200"
+                    >
+                      Open Sea
+                    </button>
+                  </div>
+                  {staticT.adjacentSeaZones.length > 1 ? (
+                    <select
+                      value={activeSz}
+                      onChange={(e) => setTargetSeaZoneId(e.target.value)}
+                      className="w-full px-2 py-1 text-[11px] rounded bg-slate-950 border border-slate-700 text-slate-200"
+                    >
+                      {staticT.adjacentSeaZones.map((szId) => (
+                        <option key={szId} value={szId}>
+                          {WORLD_MAP.seaZoneById[szId]?.name ?? szId}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="text-[11px] text-slate-300">
+                      {szName} · Fleet: <strong className="text-sky-300">⚓{fleet.ships}</strong>
+                      {fleet.embarkedTroops > 0 ? ` (⚔${fleet.embarkedTroops})` : ''}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      disabled={player.treasury < sCost1.gold || player.manpower < sCost1.manpower}
+                      onClick={() => onBuildShips(territoryId, activeSz, 1)}
+                      className="py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold disabled:opacity-40"
+                    >
+                      +1 Ship ({sCost1.gold}g)
+                    </button>
+                    <button
+                      disabled={player.treasury < sCost3.gold || player.manpower < sCost3.manpower}
+                      onClick={() => onBuildShips(territoryId, activeSz, 3)}
+                      className="py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white text-[11px] font-semibold disabled:opacity-40"
+                    >
+                      +3 Ships ({sCost3.gold}g)
+                    </button>
+                  </div>
+                  {fleet.ships > 0 && embarkCount > 0 && (
+                    <button
+                      onClick={() =>
+                        onQueueNavalOrder({
+                          nationId: player.id,
+                          kind: 'embark',
+                          fromId: territoryId,
+                          toId: activeSz,
+                          ships: 0,
+                          troops: embarkCount,
+                        })
+                      }
+                      className="w-full py-1.5 rounded-lg bg-teal-600/85 hover:bg-teal-500 text-white text-[11px] font-semibold"
+                    >
+                      Embark +{embarkCount} Troops to {szName}
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Infrastructure */}
             <div className="glass-subtle rounded-xl p-3 space-y-1.5">

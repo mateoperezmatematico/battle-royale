@@ -2,7 +2,8 @@ import { geoPath, geoProjection } from 'd3-geo';
 import { feature, mesh, neighbors } from 'topojson-client';
 import type { Topology, GeometryCollection, GeometryObject } from 'topojson-specification';
 import worldProvincesRaw from './worldProvinces.json';
-import type { TerrainType, TerritoryStatic } from '../types/game';
+import { LANDLOCKED_ISOS, SEA_ZONE_DEFS, buildVoronoiCell } from './seaZones';
+import type { SeaZoneStatic, TerrainType, TerritoryStatic } from '../types/game';
 
 interface ProvinceProps {
   id: string;
@@ -109,6 +110,8 @@ export interface WorldMapData {
   territories: TerritoryStatic[];
   byId: Record<string, TerritoryStatic>;
   byCountryIso2: Record<string, TerritoryStatic[]>;
+  seaZones: SeaZoneStatic[];
+  seaZoneById: Record<string, SeaZoneStatic>;
   seaLaneSegments: { idA: string; idB: string; x1: number; y1: number; x2: number; y2: number }[];
   buildNationBorderPath: (ownerById: Record<string, string | null>) => string;
 }
@@ -187,6 +190,7 @@ function buildWorldMap(): WorldMapData {
       area,
       landNeighbors: Array.from(new Set(landNeighborIds)),
       seaNeighbors: [],
+      adjacentSeaZones: [],
       baseEconomy: props.baseEconomy ?? 4,
       baseManpower: props.baseManpower ?? 3,
       lat: props.lat ?? 0,
@@ -264,7 +268,118 @@ function buildWorldMap(): WorldMapData {
     return pathGen(borderMesh) ?? '';
   };
 
-  return { territories, byId, byCountryIso2, seaLaneSegments, buildNationBorderPath };
+  // Build 36 Voronoi Sea Zones & connect coastal provinces via TopoJSON shoreline arcs
+  const seaSeeds: [number, number][] = SEA_ZONE_DEFS.map((def) => {
+    const pt = projection([def.lon, def.lat]);
+    return pt ? [pt[0], pt[1]] : [MAP_WIDTH / 2, MAP_HEIGHT / 2];
+  });
+
+  const seaZones: SeaZoneStatic[] = SEA_ZONE_DEFS.map((def, idx) => {
+    const pathD = buildVoronoiCell(idx, seaSeeds, MAP_WIDTH, MAP_HEIGHT);
+    return {
+      id: def.id,
+      name: def.name,
+      lon: def.lon,
+      lat: def.lat,
+      centroid: seaSeeds[idx],
+      neighbors: [...def.neighbors],
+      coastalProvinces: [],
+      pathD,
+      path2d: hasPath2D && pathD ? new Path2D(pathD) : undefined,
+    };
+  });
+
+  const seaZoneById: Record<string, SeaZoneStatic> = {};
+  for (const sz of seaZones) seaZoneById[sz.id] = sz;
+  // Ensure symmetric sea zone adjacency
+  for (const sz of seaZones) {
+    for (const nid of sz.neighbors) {
+      const other = seaZoneById[nid];
+      if (other && !other.neighbors.includes(sz.id)) {
+        other.neighbors.push(sz.id);
+      }
+    }
+  }
+
+  // Count TopoJSON arc references to detect exterior shoreline arcs (count === 1)
+  const arcCounts = new Map<number, number>();
+  const collectGeomArcs = (arcs: unknown, out: Set<number>) => {
+    if (!Array.isArray(arcs)) return;
+    for (const a of arcs) {
+      if (Array.isArray(a)) collectGeomArcs(a, out);
+      else if (typeof a === 'number') out.add(a < 0 ? ~a : a);
+    }
+  };
+  const geomArcSets = geoms.map((g) => {
+    const s = new Set<number>();
+    collectGeomArcs((g as unknown as { arcs?: unknown }).arcs, s);
+    for (const id of s) arcCounts.set(id, (arcCounts.get(id) ?? 0) + 1);
+    return s;
+  });
+
+  // Helper to compute nearest sea zone in projected map space
+  const nearestSeaZone = (x: number, y: number): { id: string; dist: number } => {
+    let bestId = seaZones[0].id;
+    let bestD = Infinity;
+    for (const sz of seaZones) {
+      const d = Math.hypot(sz.centroid[0] - x, sz.centroid[1] - y);
+      if (d < bestD) {
+        bestD = d;
+        bestId = sz.id;
+      }
+    }
+    return { id: bestId, dist: bestD };
+  };
+
+  for (let i = 0; i < territories.length; i++) {
+    const t = territories[i];
+    if (LANDLOCKED_ISOS.has(t.countryIso2)) continue;
+    const f = geoFeatures.features[i];
+    let hasCoast = false;
+    for (const arcId of geomArcSets[i]) {
+      if (arcCounts.get(arcId) === 1) {
+        hasCoast = true;
+        break;
+      }
+    }
+    if (!hasCoast) continue;
+
+    // Sample coastal coordinates (ignoring interior Caspian Sea shore)
+    const matched = new Set<string>();
+    let nonCaspianFound = false;
+    const sampleCoords = (coords: unknown) => {
+      if (!Array.isArray(coords)) return;
+      if (coords.length >= 2 && typeof coords[0] === 'number' && typeof coords[1] === 'number') {
+        const lon = coords[0];
+        const lat = coords[1];
+        if (lon >= 46.5 && lon <= 55.5 && lat >= 36.2 && lat <= 47.5) return; // Caspian Sea
+        nonCaspianFound = true;
+        const pt = projection([lon, lat]);
+        if (!pt) return;
+        const hit = nearestSeaZone(pt[0], pt[1]);
+        if (hit.dist <= 320) matched.add(hit.id);
+        return;
+      }
+      for (const sub of coords) sampleCoords(sub);
+    };
+    const geom = f.geometry as { coordinates?: unknown } | null;
+    if (geom?.coordinates) sampleCoords(geom.coordinates);
+
+    // If province only touches the Caspian Sea (e.g. inland KZ/TM provinces), skip
+    if (!nonCaspianFound) continue;
+    if (matched.size === 0) {
+      const hit = nearestSeaZone(t.centroid[0], t.centroid[1]);
+      matched.add(hit.id);
+    }
+
+    for (const szId of matched) {
+      if (!t.adjacentSeaZones.includes(szId)) t.adjacentSeaZones.push(szId);
+      const sz = seaZoneById[szId];
+      if (sz && !sz.coastalProvinces.includes(t.id)) sz.coastalProvinces.push(t.id);
+    }
+  }
+
+  return { territories, byId, byCountryIso2, seaZones, seaZoneById, seaLaneSegments, buildNationBorderPath };
 }
 
 export const WORLD_MAP: WorldMapData = buildWorldMap();
@@ -279,4 +394,12 @@ export function isSeaCrossing(fromId: string, toId: string): boolean {
   const t = WORLD_MAP.byId[fromId];
   if (!t) return false;
   return !t.landNeighbors.includes(toId) && t.seaNeighbors.includes(toId);
+}
+
+export function getSeaZoneNeighbors(seaZoneId: string): string[] {
+  return WORLD_MAP.seaZoneById[seaZoneId]?.neighbors ?? [];
+}
+
+export function isProvinceCoastal(territoryId: string): boolean {
+  return (WORLD_MAP.byId[territoryId]?.adjacentSeaZones.length ?? 0) > 0;
 }

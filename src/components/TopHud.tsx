@@ -11,7 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { GameState } from '../types/game';
-import { formatGameDate, getNationEconomy, getTechUpgradeCost, getVassalsOf } from '../engine/selectors';
+import { formatGameDate, getNationEconomy, getNationTotalShips, getTechUpgradeCost, getVassalsOf } from '../engine/selectors';
 import { FlagImage } from './FlagImage';
 
 interface TopHudProps {
@@ -39,6 +39,7 @@ export const TopHud: React.FC<TopHudProps> = ({
 }) => {
   const player = gameState.nations[gameState.playerNationId];
   const econ = getNationEconomy(gameState, player.id);
+  const totalShips = getNationTotalShips(gameState, player.id);
   const vassals = getVassalsOf(gameState, player.id);
   const techCost = getTechUpgradeCost(player);
   const dateStr = formatGameDate(gameState.startYear, gameState.turn, gameState.monthsPerTurn);
@@ -67,7 +68,7 @@ export const TopHud: React.FC<TopHudProps> = ({
               {player.overlordId ? (
                 <span className="text-cyan-300">Vassal of {gameState.nations[player.overlordId]?.name}</span>
               ) : (
-                <span>{econ.territoryCount} Prov · {econ.totalTroops} Troops</span>
+                <span>{econ.territoryCount} Prov · {econ.totalTroops} Troops · ⚓{totalShips}</span>
               )}
             </div>
           </div>

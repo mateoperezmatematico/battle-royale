@@ -4,12 +4,14 @@ import type {
   GovernmentId,
   Nation,
   NationCustomizationPatch,
+  NavalStack,
+  PendingNavalOrder,
   PendingOrder,
   TurnEvent,
   VassalStance,
 } from '../types/game';
 import { GOVERNMENTS } from '../data/governments';
-import { WORLD_MAP, getAllNeighbors, isSeaCrossing } from '../data/worldMap';
+import { WORLD_MAP, getAllNeighbors, getSeaZoneNeighbors, isSeaCrossing } from '../data/worldMap';
 import { deriveVassalColor } from '../data/scenarios';
 import {
   TERRAIN_DEFS,
@@ -18,6 +20,7 @@ import {
   getNationTerritories,
   getPeaceTermsAcceptance,
   getRecruitCost,
+  getShipBuildCost,
   getTechUpgradeCost,
   getTotalControlledTerritories,
   getVassalizationAcceptance,
@@ -25,7 +28,15 @@ import {
 } from './selectors';
 import { computeAiDecisions } from './aiEngine';
 
+export const SHIP_TRANSPORT_CAPACITY = 10;
+
 function cloneState(state: GameState): GameState {
+  const clonedSeaZones: Record<string, Record<string, NavalStack>> = {};
+  for (const [szId, fleets] of Object.entries(state.seaZones ?? {})) {
+    clonedSeaZones[szId] = Object.fromEntries(
+      Object.entries(fleets).map(([nid, stack]) => [nid, { ...stack }])
+    );
+  }
   return {
     ...state,
     territories: Object.fromEntries(Object.entries(state.territories).map(([k, v]) => [k, { ...v }])),
@@ -45,6 +56,9 @@ function cloneState(state: GameState): GameState {
     ),
     pendingOrders: state.pendingOrders.map((o) => ({ ...o })),
     lastTurnBattles: [...state.lastTurnBattles],
+    seaZones: clonedSeaZones,
+    pendingNavalOrders: (state.pendingNavalOrders ?? []).map((o) => ({ ...o })),
+    lastTurnNavalBattles: [...(state.lastTurnNavalBattles ?? [])],
     events: [...state.events],
   };
 }
@@ -179,6 +193,7 @@ export function switchPlayerNation(state: GameState, newNationId: string): GameS
     n.isPlayer = n.id === newNationId;
   }
   next.pendingOrders = next.pendingOrders.filter((o) => o.nationId !== oldPlayerId);
+  next.pendingNavalOrders = next.pendingNavalOrders.filter((o) => o.nationId !== oldPlayerId);
   addEvent(
     next,
     'system',
@@ -186,6 +201,168 @@ export function switchPlayerNation(state: GameState, newNationId: string): GameS
     [newNationId],
     target.capitalId ?? undefined
   );
+  return next;
+}
+
+export function buildShips(
+  state: GameState,
+  territoryId: string,
+  seaZoneId: string,
+  count: number
+): GameState {
+  const t = state.territories[territoryId];
+  const st = WORLD_MAP.byId[territoryId];
+  if (!t || !t.ownerId || !st || count <= 0) return state;
+  if (!st.adjacentSeaZones.includes(seaZoneId)) return state;
+  const nation = state.nations[t.ownerId];
+  if (!nation || nation.isEliminated) return state;
+
+  const { gold, manpower } = getShipBuildCost(nation, count);
+  if (nation.treasury < gold || nation.manpower < manpower) return state;
+
+  const next = cloneState(state);
+  next.nations[nation.id].treasury -= gold;
+  next.nations[nation.id].manpower -= manpower;
+  if (!next.seaZones[seaZoneId]) next.seaZones[seaZoneId] = {};
+  const existing = next.seaZones[seaZoneId][nation.id] ?? { ships: 0, embarkedTroops: 0 };
+  next.seaZones[seaZoneId][nation.id] = {
+    ships: existing.ships + count,
+    embarkedTroops: existing.embarkedTroops,
+  };
+  if (nation.isPlayer) {
+    const szName = WORLD_MAP.seaZoneById[seaZoneId]?.name ?? seaZoneId;
+    addEvent(next, 'economy', `Launched ${count} warship${count > 1 ? 's' : ''} into ${szName}.`, [nation.id], territoryId);
+  }
+  return next;
+}
+
+export function queueNavalOrder(
+  state: GameState,
+  order: Omit<PendingNavalOrder, 'id'>
+): GameState {
+  const nation = state.nations[order.nationId];
+  if (!nation || nation.isEliminated) return state;
+
+  const existingOrders = state.pendingNavalOrders ?? [];
+  const next = cloneState(state);
+
+  if (order.kind === 'embark') {
+    const fromT = state.territories[order.fromId];
+    const fromStatic = WORLD_MAP.byId[order.fromId];
+    if (!fromT || fromT.ownerId !== order.nationId || !fromStatic) return state;
+    if (!fromStatic.adjacentSeaZones.includes(order.toId)) return state;
+    const fleet = state.seaZones?.[order.toId]?.[order.nationId];
+    if (!fleet || fleet.ships <= 0) return state;
+
+    const alreadyLandOut = state.pendingOrders
+      .filter((o) => o.fromId === order.fromId)
+      .reduce((acc, o) => acc + o.troops, 0);
+    const alreadyEmbarkOut = existingOrders
+      .filter((o) => o.kind === 'embark' && o.fromId === order.fromId)
+      .reduce((acc, o) => acc + o.troops, 0);
+    const alreadyEmbarkToZone = existingOrders
+      .filter((o) => o.kind === 'embark' && o.nationId === order.nationId && o.toId === order.toId)
+      .reduce((acc, o) => acc + o.troops, 0);
+
+    const availTroops = Math.max(0, fromT.troops - 1 - alreadyLandOut - alreadyEmbarkOut);
+    const availCap = Math.max(0, fleet.ships * SHIP_TRANSPORT_CAPACITY - fleet.embarkedTroops - alreadyEmbarkToZone);
+    const troops = Math.min(order.troops, availTroops, availCap);
+    if (troops <= 0) return state;
+
+    next.pendingNavalOrders.push({
+      id: `nav-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      nationId: order.nationId,
+      kind: 'embark',
+      fromId: order.fromId,
+      toId: order.toId,
+      ships: 0,
+      troops,
+    });
+    return next;
+  }
+
+  if (order.kind === 'sail') {
+    if (!getSeaZoneNeighbors(order.fromId).includes(order.toId)) return state;
+    const fleet = state.seaZones?.[order.fromId]?.[order.nationId];
+    if (!fleet || fleet.ships <= 0) return state;
+
+    const alreadySailingShips = existingOrders
+      .filter((o) => o.kind === 'sail' && o.nationId === order.nationId && o.fromId === order.fromId)
+      .reduce((acc, o) => acc + o.ships, 0);
+    const alreadySailingTroops = existingOrders
+      .filter((o) => o.kind === 'sail' && o.nationId === order.nationId && o.fromId === order.fromId)
+      .reduce((acc, o) => acc + o.troops, 0);
+
+    const availShips = Math.max(0, fleet.ships - alreadySailingShips);
+    const availTroops = Math.max(0, fleet.embarkedTroops - alreadySailingTroops);
+    const ships = Math.min(order.ships, availShips);
+    if (ships <= 0) return state;
+    const troops = Math.min(order.troops, availTroops, ships * SHIP_TRANSPORT_CAPACITY);
+
+    next.pendingNavalOrders.push({
+      id: `nav-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      nationId: order.nationId,
+      kind: 'sail',
+      fromId: order.fromId,
+      toId: order.toId,
+      ships,
+      troops,
+    });
+    return next;
+  }
+
+  if (order.kind === 'disembark') {
+    const sz = WORLD_MAP.seaZoneById[order.fromId];
+    const toT = state.territories[order.toId];
+    if (!sz || !toT || !sz.coastalProvinces.includes(order.toId)) return state;
+    const fleet = state.seaZones?.[order.fromId]?.[order.nationId];
+    if (!fleet || fleet.embarkedTroops <= 0) return state;
+
+    const alreadyOut = existingOrders
+      .filter((o) => (o.kind === 'disembark' || o.kind === 'sail') && o.nationId === order.nationId && o.fromId === order.fromId)
+      .reduce((acc, o) => acc + o.troops, 0);
+    const availTroops = Math.max(0, fleet.embarkedTroops - alreadyOut);
+    const troops = Math.min(order.troops, availTroops);
+    if (troops <= 0) return state;
+
+    const targetOwner = toT.ownerId;
+    if (targetOwner !== null && targetOwner !== order.nationId) {
+      const targetNation = next.nations[targetOwner];
+      const isSameRealm = targetNation?.overlordId === order.nationId || nation.overlordId === targetOwner;
+      if (!isSameRealm && !nation.atWarWith.includes(targetOwner)) {
+        if (nation.allies.includes(targetOwner)) return state;
+        const afterWar = declareWar(next, order.nationId, targetOwner);
+        afterWar.pendingNavalOrders.push({
+          id: `nav-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          nationId: order.nationId,
+          kind: 'disembark',
+          fromId: order.fromId,
+          toId: order.toId,
+          ships: 0,
+          troops,
+        });
+        return afterWar;
+      }
+    }
+
+    next.pendingNavalOrders.push({
+      id: `nav-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      nationId: order.nationId,
+      kind: 'disembark',
+      fromId: order.fromId,
+      toId: order.toId,
+      ships: 0,
+      troops,
+    });
+    return next;
+  }
+
+  return state;
+}
+
+export function cancelNavalOrder(state: GameState, orderId: string): GameState {
+  const next = cloneState(state);
+  next.pendingNavalOrders = next.pendingNavalOrders.filter((o) => o.id !== orderId);
   return next;
 }
 
@@ -706,12 +883,31 @@ function checkVictory(state: GameState): GameState {
   return state;
 }
 
+function computeNavalPower(nation: Nation, ships: number): number {
+  let mult = 1 + (nation.techLevel - 1) * 0.12;
+  if (nation.traits.includes('maritime_hegemony')) mult += 0.25;
+  if (nation.traits.includes('iron_discipline')) mult += 0.08;
+  return ships * mult;
+}
+
 export function resolveTurn(state: GameState): GameState {
   let next = cloneState(state);
   next.lastTurnBattles = [];
+  next.lastTurnNavalBattles = [];
 
   // 1. AI decisions
   const ai = computeAiDecisions(next);
+
+  for (const sb of ai.shipBuilds) {
+    const n = next.nations[next.territories[sb.territoryId]?.ownerId ?? ''];
+    if (n && n.treasury >= sb.costGold && n.manpower >= sb.costManpower) {
+      n.treasury -= sb.costGold;
+      n.manpower -= sb.costManpower;
+      if (!next.seaZones[sb.seaZoneId]) next.seaZones[sb.seaZoneId] = {};
+      const cur = next.seaZones[sb.seaZoneId][n.id] ?? { ships: 0, embarkedTroops: 0 };
+      next.seaZones[sb.seaZoneId][n.id] = { ships: cur.ships + sb.count, embarkedTroops: cur.embarkedTroops };
+    }
+  }
 
   for (const b of ai.builds) {
     const t = next.territories[b.territoryId];
@@ -972,6 +1168,194 @@ export function resolveTurn(state: GameState): GameState {
           `Battle of ${tName}: ${defender.name} (${initialDefTroops}) repelled ${attacker.name} (${totalTroopsSent}).`,
           [attacker.id, defender.id],
           toId
+        );
+      }
+    }
+  }
+
+  // 2c. Resolve Maritime & Naval Operations (Embark -> Sail -> Naval Combat -> Amphibious Disembark)
+  const allNavalOrders: PendingNavalOrder[] = [...(next.pendingNavalOrders ?? []), ...ai.navalOrders];
+  next.pendingNavalOrders = [];
+
+  // (i) Embark troops onto docked ships
+  for (const ord of allNavalOrders) {
+    if (ord.kind !== 'embark') continue;
+    const fromT = next.territories[ord.fromId];
+    const zone = next.seaZones[ord.toId];
+    const fleet = zone?.[ord.nationId];
+    if (!fromT || fromT.ownerId !== ord.nationId || !fleet || fleet.ships <= 0) continue;
+    const freeCap = Math.max(0, fleet.ships * SHIP_TRANSPORT_CAPACITY - fleet.embarkedTroops);
+    const send = Math.min(ord.troops, Math.max(0, fromT.troops - 1), freeCap);
+    if (send <= 0) continue;
+    fromT.troops -= send;
+    fleet.embarkedTroops += send;
+  }
+
+  // (ii) Sail fleets between adjacent sea zones
+  for (const ord of allNavalOrders) {
+    if (ord.kind !== 'sail') continue;
+    const fromZone = next.seaZones[ord.fromId];
+    const fleet = fromZone?.[ord.nationId];
+    if (!fleet || fleet.ships <= 0) continue;
+    if (!getSeaZoneNeighbors(ord.fromId).includes(ord.toId)) continue;
+    const moveShips = Math.min(ord.ships, fleet.ships);
+    if (moveShips <= 0) continue;
+    const moveTroops = Math.min(ord.troops, fleet.embarkedTroops, moveShips * SHIP_TRANSPORT_CAPACITY);
+
+    fleet.ships -= moveShips;
+    fleet.embarkedTroops -= moveTroops;
+    if (fleet.ships <= 0) delete fromZone[ord.nationId];
+
+    if (!next.seaZones[ord.toId]) next.seaZones[ord.toId] = {};
+    const dest = next.seaZones[ord.toId][ord.nationId] ?? { ships: 0, embarkedTroops: 0 };
+    next.seaZones[ord.toId][ord.nationId] = {
+      ships: dest.ships + moveShips,
+      embarkedTroops: dest.embarkedTroops + moveTroops,
+    };
+  }
+
+  // (iii) Resolve naval combat between warring fleets sharing a sea zone
+  for (const [szId, zone] of Object.entries(next.seaZones)) {
+    const nationIds = Object.keys(zone);
+    if (nationIds.length < 2) continue;
+    const szName = WORLD_MAP.seaZoneById[szId]?.name ?? szId;
+
+    for (let i = 0; i < nationIds.length; i++) {
+      for (let j = i + 1; j < nationIds.length; j++) {
+        const idA = nationIds[i];
+        const idB = nationIds[j];
+        const fA = zone[idA];
+        const fB = zone[idB];
+        const nA = next.nations[idA];
+        const nB = next.nations[idB];
+        if (!fA || !fB || !nA || !nB) continue;
+        if (!nA.atWarWith.includes(idB)) continue;
+
+        const pA = computeNavalPower(nA, fA.ships);
+        const pB = computeNavalPower(nB, fB.ships);
+        const aWins = pA >= pB;
+        const winId = aWins ? idA : idB;
+        const loseId = aWins ? idB : idA;
+        const winFleet = aWins ? fA : fB;
+        const loseFleet = aWins ? fB : fA;
+        const winNation = aWins ? nA : nB;
+        const loseNation = aWins ? nB : nA;
+        const ratio = Math.min(pA, pB) / Math.max(1, Math.max(pA, pB));
+
+        const lostTroops = loseFleet.embarkedTroops;
+        const sunkShips = loseFleet.ships;
+        winFleet.ships = Math.max(1, Math.round(winFleet.ships * (1 - ratio * 0.65)));
+        winFleet.embarkedTroops = Math.min(winFleet.embarkedTroops, winFleet.ships * SHIP_TRANSPORT_CAPACITY);
+        delete zone[loseId];
+
+        next.lastTurnNavalBattles?.push({
+          id: `nbat-${szId}-${winId}-${loseId}`,
+          fromId: szId,
+          toId: szId,
+          kind: 'naval_battle',
+          attackerId: winId,
+          defenderId: loseId,
+          won: true,
+          color: winNation.color,
+        });
+
+        if (winNation.isPlayer || loseNation.isPlayer) {
+          addEvent(
+            next,
+            'war',
+            `Naval Battle of ${szName}: ${winNation.name} sank ${loseNation.name}'s fleet (${sunkShips} ships${lostTroops > 0 ? `, ${lostTroops} troops lost` : ''}).`,
+            [winId, loseId]
+          );
+        }
+      }
+    }
+  }
+
+  // (iv) Resolve amphibious disembarks, overseas colonization, and naval invasions
+  for (const ord of allNavalOrders) {
+    if (ord.kind !== 'disembark') continue;
+    const zone = next.seaZones[ord.fromId];
+    const fleet = zone?.[ord.nationId];
+    const toT = next.territories[ord.toId];
+    const attacker = next.nations[ord.nationId];
+    if (!fleet || fleet.embarkedTroops <= 0 || !toT || !attacker) continue;
+    const sendTroops = Math.min(ord.troops, fleet.embarkedTroops);
+    if (sendTroops <= 0) continue;
+
+    fleet.embarkedTroops -= sendTroops;
+    const tName = WORLD_MAP.byId[ord.toId]?.name ?? ord.toId;
+
+    if (toT.ownerId === ord.nationId) {
+      toT.troops += sendTroops;
+      continue;
+    }
+
+    if (toT.ownerId === null) {
+      toT.ownerId = ord.nationId;
+      toT.troops = sendTroops;
+      toT.fortLevel = 0;
+      if (attacker.isPlayer) {
+        addEvent(
+          next,
+          'conquest',
+          `Overseas Landing: ${attacker.name} landed ${sendTroops} troops and claimed ${tName}!`,
+          [ord.nationId],
+          ord.toId
+        );
+      }
+      continue;
+    }
+
+    const oldOwnerId = toT.ownerId;
+    const defender = next.nations[oldOwnerId];
+    if (!defender || !attacker.atWarWith.includes(oldOwnerId)) continue;
+
+    const bombardmentBonus = 1 + Math.min(0.3, fleet.ships * 0.05);
+    const atkPower = computeAttackPower(attacker, sendTroops, true, ord.toId) * bombardmentBonus;
+    const defPower = computeDefensePower(defender, toT.troops, toT.fortLevel, defender.capitalId === ord.toId, ord.toId);
+    const won = atkPower > defPower;
+    const initialDef = toT.troops;
+
+    if (won) {
+      const ratio = defPower / Math.max(1, atkPower);
+      toT.ownerId = attacker.id;
+      toT.troops = Math.max(2, Math.round(sendTroops * (1 - ratio * 0.72)));
+      toT.fortLevel = Math.max(0, toT.fortLevel - 1);
+
+      if (attacker.isPlayer || defender.isPlayer) {
+        addEvent(
+          next,
+          'conquest',
+          `Amphibious Assault on ${tName}: ${attacker.name} (${sendTroops} troops + ${fleet.ships} ships) captured the coast from ${defender.name} (${initialDef})!`,
+          [attacker.id, oldOwnerId],
+          ord.toId
+        );
+      }
+
+      const defRemaining = getNationTerritories(next, oldOwnerId);
+      if (defRemaining.length === 0) {
+        next.nations[oldOwnerId].isEliminated = true;
+        next.nations[oldOwnerId].overlordId = null;
+        addEvent(next, 'conquest', `${defender.name} has fallen and been annexed!`, [attacker.id, oldOwnerId], ord.toId);
+        for (const v of getVassalsOf(next, oldOwnerId)) {
+          v.overlordId = null;
+          v.syncColorWithOverlord = false;
+          addEvent(next, 'vassal', `${v.name} became independent after the fall of ${defender.name}.`, [v.id]);
+        }
+      } else if (next.nations[oldOwnerId].capitalId === ord.toId) {
+        next.nations[oldOwnerId].capitalId = defRemaining[0].id;
+        next.nations[oldOwnerId].stability = Math.max(30, next.nations[oldOwnerId].stability - 12);
+      }
+    } else {
+      const ratio = atkPower / Math.max(1, defPower);
+      toT.troops = Math.max(1, Math.round(toT.troops * (1 - ratio * 0.6)));
+      if (attacker.isPlayer || defender.isPlayer) {
+        addEvent(
+          next,
+          'war',
+          `Amphibious Assault on ${tName}: ${defender.name} (${initialDef}) repelled ${attacker.name}'s landing (${sendTroops}).`,
+          [attacker.id, oldOwnerId],
+          ord.toId
         );
       }
     }

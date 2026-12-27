@@ -18,6 +18,7 @@ export const MAP_DISPLAY_PRESETS: Record<
       showGrid: true,
       mapBadges: 'all',
       oceanStyle: 'maritime',
+      showSeaZones: true,
     },
   },
   clean: {
@@ -32,6 +33,7 @@ export const MAP_DISPLAY_PRESETS: Record<
       showGrid: false,
       mapBadges: 'capitals',
       oceanStyle: 'maritime',
+      showSeaZones: true,
     },
   },
   minimal: {
@@ -46,6 +48,7 @@ export const MAP_DISPLAY_PRESETS: Record<
       showGrid: false,
       mapBadges: 'selected-only',
       oceanStyle: 'midnight',
+      showSeaZones: false,
     },
   },
   tactical: {
@@ -60,6 +63,7 @@ export const MAP_DISPLAY_PRESETS: Record<
       showGrid: true,
       mapBadges: 'all',
       oceanStyle: 'maritime',
+      showSeaZones: true,
     },
   },
 };
@@ -267,8 +271,9 @@ export const MapSettingsPopover: React.FC<MapSettingsPopoverProps> = ({ settings
               { key: 'showEmpireNames' as const, label: 'Empire Names' },
               { key: 'showProvinceNames' as const, label: 'Province Names' },
               { key: 'showGrid' as const, label: 'Ocean Grid' },
+              { key: 'showSeaZones' as const, label: 'Sea Zones' },
             ].map((tog) => {
-              const active = settings[tog.key];
+              const active = tog.key === 'showSeaZones' ? settings.showSeaZones !== false : Boolean(settings[tog.key]);
               return (
                 <button
                   key={tog.key}

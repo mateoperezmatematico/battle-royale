@@ -3,6 +3,7 @@ import type {
   GameState,
   Nation,
   NationCustomizationPatch,
+  NavalStack,
   ScenarioDef,
   ScenarioNationTemplate,
   TerritoryState,
@@ -1664,6 +1665,63 @@ export function instantiateScenario(
     if (na.overlordId) na.relations[na.overlordId] = 45;
   }
 
+  // Initialize Sea Zones & seed starting fleets for coastal nations
+  const seaZones: Record<string, Record<string, NavalStack>> = {};
+  for (const sz of WORLD_MAP.seaZones) {
+    seaZones[sz.id] = {};
+  }
+
+  const ownedByNation = new Map<string, string[]>();
+  for (const [tid, ts] of Object.entries(territories)) {
+    if (!ts.ownerId) continue;
+    let list = ownedByNation.get(ts.ownerId);
+    if (!list) {
+      list = [];
+      ownedByNation.set(ts.ownerId, list);
+    }
+    list.push(tid);
+  }
+
+  for (const nation of Object.values(nations)) {
+    const ownedIds = ownedByNation.get(nation.id) ?? [];
+    if (ownedIds.length === 0) continue;
+
+    // Pick capital if coastal, otherwise highest-economy coastal province
+    let bestPort: string | null = null;
+    if (nation.capitalId && (WORLD_MAP.byId[nation.capitalId]?.adjacentSeaZones.length ?? 0) > 0) {
+      bestPort = nation.capitalId;
+    } else {
+      let bestEcon = -1;
+      for (const tid of ownedIds) {
+        const st = WORLD_MAP.byId[tid];
+        if (st && st.adjacentSeaZones.length > 0 && st.baseEconomy > bestEcon) {
+          bestEcon = st.baseEconomy;
+          bestPort = tid;
+        }
+      }
+    }
+    if (!bestPort) continue;
+
+    const portStatic = WORLD_MAP.byId[bestPort];
+    const szId = portStatic?.adjacentSeaZones[0];
+    if (!szId || !seaZones[szId]) continue;
+
+    if (scenario.isShattered) {
+      if (portStatic.baseEconomy >= 6) {
+        seaZones[szId][nation.id] = { ships: 1, embarkedTroops: 0 };
+      }
+      continue;
+    }
+
+    const isMaritime = nation.traits.includes('maritime_hegemony');
+    let ships = 1;
+    if (ownedIds.length >= 15) ships = isMaritime ? 8 : 6;
+    else if (ownedIds.length >= 5) ships = isMaritime ? 5 : 3;
+    else ships = isMaritime ? 3 : 1;
+
+    seaZones[szId][nation.id] = { ships, embarkedTroops: 0 };
+  }
+
   return {
     scenarioId: scenario.id,
     scenarioTitle: scenario.title,
@@ -1676,6 +1734,9 @@ export function instantiateScenario(
     nations,
     pendingOrders: [],
     lastTurnBattles: [],
+    seaZones,
+    pendingNavalOrders: [],
+    lastTurnNavalBattles: [],
     events: [
       {
         id: 'init-1',

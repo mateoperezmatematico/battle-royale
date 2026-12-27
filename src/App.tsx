@@ -17,6 +17,8 @@ import {
   breakAlliance,
   buildStructure,
   cancelOrder,
+  cancelNavalOrder,
+  buildShips,
   colonizeProvince,
   declareIndependence,
   declareWar,
@@ -27,6 +29,7 @@ import {
   liberateVassal,
   placateVassal,
   proposePeace,
+  queueNavalOrder,
   queueOrder,
   recruitTroops,
   releaseVassal,
@@ -51,6 +54,7 @@ import { VassalManagerModal } from './components/VassalManagerModal';
 import { PeaceTreatyModal } from './components/PeaceTreatyModal';
 import { ScenarioEditorBar } from './components/ScenarioEditorBar';
 import { SwitchNationModal } from './components/SwitchNationModal';
+import { SeaZonePanel } from './components/SeaZonePanel';
 import { FlagImage } from './components/FlagImage';
 import { DEFAULT_MAP_DISPLAY_SETTINGS } from './components/MapSettingsPopover';
 
@@ -68,6 +72,7 @@ export function App() {
   });
 
   const [selectedTerritoryId, setSelectedTerritoryId] = useState<string | null>(null);
+  const [selectedSeaZoneId, setSelectedSeaZoneId] = useState<string | null>(null);
   const [targetingFromId, setTargetingFromId] = useState<string | null>(null);
   const [attackRatio, setAttackRatio] = useState<number>(0.6);
   const [focusTrigger, setFocusTrigger] = useState<{ territoryId: string; nonce: number } | null>(null);
@@ -133,6 +138,7 @@ export function App() {
     setGameState(initial);
     const player = initial.nations[initial.playerNationId];
     setSelectedTerritoryId(player?.capitalId ?? null);
+    setSelectedSeaZoneId(null);
     setTargetingFromId(null);
     setAutoPlay(false);
     setEditorMode(openEditorImmediately);
@@ -144,9 +150,16 @@ export function App() {
       const raw = localStorage.getItem(SAVE_STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw) as GameState;
-      setGameState(parsed);
-      setSelectedTerritoryId(parsed.nations[parsed.playerNationId]?.capitalId ?? null);
-      setPaintNationId(parsed.playerNationId);
+      const normalized: GameState = {
+        ...parsed,
+        seaZones: parsed.seaZones ?? {},
+        pendingNavalOrders: parsed.pendingNavalOrders ?? [],
+        lastTurnNavalBattles: parsed.lastTurnNavalBattles ?? [],
+      };
+      setGameState(normalized);
+      setSelectedTerritoryId(normalized.nations[normalized.playerNationId]?.capitalId ?? null);
+      setSelectedSeaZoneId(null);
+      setPaintNationId(normalized.playerNationId);
       setEditorMode(false);
       showToast('Loaded saved campaign.');
     } catch {
@@ -214,6 +227,7 @@ export function App() {
       if (!target) return;
       setGameState((prev) => (prev ? switchPlayerNation(prev, newNationId) : prev));
       setTargetingFromId(null);
+      setSelectedSeaZoneId(null);
       setPeaceTargetId(null);
       setShowSwitchNationModal(false);
       const owned = getNationTerritories(gameState, newNationId);
@@ -427,9 +441,15 @@ export function App() {
       if (!parsed.territories || !parsed.nations || !parsed.playerNationId) {
         throw new Error('Invalid scenario JSON');
       }
-      setGameState(parsed);
+      setGameState({
+        ...parsed,
+        seaZones: parsed.seaZones ?? {},
+        pendingNavalOrders: parsed.pendingNavalOrders ?? [],
+        lastTurnNavalBattles: parsed.lastTurnNavalBattles ?? [],
+      });
       setPaintNationId(parsed.playerNationId);
       setSelectedTerritoryId(parsed.nations[parsed.playerNationId]?.capitalId ?? null);
+      setSelectedSeaZoneId(null);
       showToast('Imported custom scenario successfully!');
     } catch {
       showToast('Could not parse custom scenario JSON.');
@@ -454,6 +474,7 @@ export function App() {
       <WorldMap
         gameState={gameState}
         selectedTerritoryId={selectedTerritoryId}
+        selectedSeaZoneId={selectedSeaZoneId}
         targetingFromId={targetingFromId}
         attackRatio={attackRatio}
         onChangeAttackRatio={setAttackRatio}
@@ -463,9 +484,16 @@ export function App() {
         displaySettings={displaySettings}
         onChangeDisplaySettings={handleChangeDisplaySettings}
         onSelectTerritory={handleSelectOrPaintTerritory}
+        onSelectSeaZone={(szId) => {
+          setSelectedSeaZoneId(szId);
+          if (szId) setSelectedTerritoryId(null);
+        }}
         editorPaintMode={editorMode}
         onProvinceOrder={(fromId, toId, troops) =>
           setGameState((prev) => (prev ? queueOrder(prev, fromId, toId, troops) : prev))
+        }
+        onNavalOrder={(ord) =>
+          setGameState((prev) => (prev ? queueNavalOrder(prev, ord) : prev))
         }
         onCancelTargeting={() => setTargetingFromId(null)}
       />
@@ -577,17 +605,50 @@ export function App() {
             setGameState((prev) => (prev ? colonizeProvince(prev, prev.playerNationId, tid) : prev));
             showToast(`Established outpost in ${tid}!`);
           }}
+          onBuildShips={(tid, szId, count) =>
+            setGameState((prev) => (prev ? buildShips(prev, tid, szId, count) : prev))
+          }
+          onSelectSeaZone={(szId) => {
+            setSelectedSeaZoneId(szId);
+            setSelectedTerritoryId(null);
+          }}
+          onQueueNavalOrder={(ord) =>
+            setGameState((prev) => (prev ? queueNavalOrder(prev, ord) : prev))
+          }
+        />
+      )}
+
+      {selectedSeaZoneId && !selectedTerritoryId && !editorMode && (
+        <SeaZonePanel
+          gameState={gameState}
+          seaZoneId={selectedSeaZoneId}
+          onClose={() => setSelectedSeaZoneId(null)}
+          onSelectSeaZone={setSelectedSeaZoneId}
+          onSelectTerritory={(tid) => {
+            setSelectedSeaZoneId(null);
+            setSelectedTerritoryId(tid);
+          }}
+          onBuildShips={(tid, szId, count) =>
+            setGameState((prev) => (prev ? buildShips(prev, tid, szId, count) : prev))
+          }
+          onQueueNavalOrder={(ord) =>
+            setGameState((prev) => (prev ? queueNavalOrder(prev, ord) : prev))
+          }
+          onCancelNavalOrder={(ordId) =>
+            setGameState((prev) => (prev ? cancelNavalOrder(prev, ordId) : prev))
+          }
         />
       )}
 
       {!editorMode && (
         <WorldChronicle
           events={gameState.events}
-          pendingOrderCount={gameState.pendingOrders.length}
+          pendingOrderCount={gameState.pendingOrders.length + (gameState.pendingNavalOrders?.length ?? 0)}
           autoPlay={autoPlay}
           onToggleAutoPlay={() => setAutoPlay((v) => !v)}
           onEndTurn={handleEndTurn}
           onFocusTerritory={(tid) => {
+            setSelectedSeaZoneId(null);
             setSelectedTerritoryId(tid);
             setFocusTrigger((prev) => ({ territoryId: tid, nonce: (prev?.nonce ?? 0) + 1 }));
           }}

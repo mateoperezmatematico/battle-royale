@@ -1,4 +1,4 @@
-import type { GameState, Nation, TerrainType, TerritoryState } from '../types/game';
+import type { GameState, Nation, NavalStack, TerrainType, TerritoryState } from '../types/game';
 import { GOVERNMENTS } from '../data/governments';
 import { WORLD_MAP, getAllNeighbors } from '../data/worldMap';
 
@@ -125,6 +125,37 @@ export function getNationTotalTroops(state: GameState, nationId: string): number
   return sum;
 }
 
+export function getFleetInSeaZone(state: GameState, seaZoneId: string, nationId: string): NavalStack {
+  const stack = (state.seaZones ?? {})[seaZoneId]?.[nationId];
+  return stack ? { ships: stack.ships, embarkedTroops: stack.embarkedTroops } : { ships: 0, embarkedTroops: 0 };
+}
+
+export function getNationTotalShips(state: GameState, nationId: string): number {
+  let sum = 0;
+  for (const zone of Object.values(state.seaZones ?? {})) {
+    const stack = zone[nationId];
+    if (stack) sum += stack.ships;
+  }
+  return sum;
+}
+
+export function getNationEmbarkedTroops(state: GameState, nationId: string): number {
+  let sum = 0;
+  for (const zone of Object.values(state.seaZones ?? {})) {
+    const stack = zone[nationId];
+    if (stack) sum += stack.embarkedTroops;
+  }
+  return sum;
+}
+
+export function getShipBuildCost(nation: Nation, count: number): { gold: number; manpower: number } {
+  const goldPerShip = nation.traits.includes('maritime_hegemony') ? 28 : 35;
+  return {
+    gold: Math.ceil(count * goldPerShip),
+    manpower: count * 2,
+  };
+}
+
 export function getTechUpgradeCost(nation: Nation): number {
   const gov = GOVERNMENTS[nation.government];
   let mod = gov.techCostMod;
@@ -210,7 +241,8 @@ export function getNationEconomy(
   }
 
   const upkeepRate = nation.traits.includes('iron_discipline') ? 0.18 : 0.22;
-  const armyUpkeep = Math.round(totalTroops * upkeepRate);
+  const totalShips = getNationTotalShips(state, nationId);
+  const armyUpkeep = Math.round(totalTroops * upkeepRate + totalShips * 1.5);
 
   let mpMult = 1 + gov.manpowerMod;
   if (nation.traits.includes('blitz_logistics')) mpMult += 0.2;

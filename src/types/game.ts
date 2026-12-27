@@ -81,6 +81,47 @@ export interface MapDisplaySettings {
   showGrid: boolean;
   mapBadges: 'all' | 'capitals' | 'selected-only';
   oceanStyle: 'maritime' | 'midnight';
+  showSeaZones?: boolean;
+}
+
+export interface SeaZoneStatic {
+  id: string;
+  name: string;
+  lon: number;
+  lat: number;
+  centroid: [number, number];
+  neighbors: string[];
+  coastalProvinces: string[];
+  pathD: string;
+  path2d?: Path2D;
+}
+
+export interface NavalStack {
+  ships: number;
+  embarkedTroops: number;
+}
+
+export type NavalOrderKind = 'sail' | 'embark' | 'disembark';
+
+export interface PendingNavalOrder {
+  id: string;
+  nationId: string;
+  kind: NavalOrderKind;
+  fromId: string; // provinceId (embark) or seaZoneId (sail/disembark)
+  toId: string;   // seaZoneId (embark/sail) or provinceId (disembark)
+  ships: number;  // >0 for sail, 0 for embark/disembark
+  troops: number; // troops embarked, carried while sailing, or landed
+}
+
+export interface NavalBattleArrow {
+  id: string;
+  fromId: string;
+  toId: string;
+  kind: NavalOrderKind | 'naval_battle';
+  attackerId: string;
+  defenderId: string;
+  won: boolean;
+  color: string;
 }
 
 export interface TerritoryStatic {
@@ -97,6 +138,7 @@ export interface TerritoryStatic {
   area: number;
   landNeighbors: string[];
   seaNeighbors: string[];
+  adjacentSeaZones: string[];
   baseEconomy: number;
   baseManpower: number;
   lat: number;
@@ -251,6 +293,9 @@ export interface GameState {
   nations: Record<string, Nation>;
   pendingOrders: PendingOrder[];
   lastTurnBattles: BattleArrow[];
+  seaZones: Record<string, Record<string, NavalStack>>;
+  pendingNavalOrders: PendingNavalOrder[];
+  lastTurnNavalBattles?: NavalBattleArrow[];
   events: TurnEvent[];
   victoryAchieved: boolean;
   sandboxContinued: boolean;
