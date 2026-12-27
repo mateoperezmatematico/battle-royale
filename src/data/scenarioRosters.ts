@@ -403,6 +403,7 @@ export const NAPOLEON_EXTRA_NATIONS: ScenarioNationTemplate[] = [
   n({
     id: 'NEW_GRANADA_1812',
     name: 'New Granada',
+    provinceIds: ['GY_ESQ'],
     iso2s: ['CO', 'VE', 'EC', 'PA'],
     flagId: 'united-provinces-of-new-granada',
     gov: 'confederation',

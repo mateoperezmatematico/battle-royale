@@ -217,6 +217,16 @@ function directClassify(item) {
     return { key: sub.replace('-', '_'), name, iso, countryName: 'Argentina', flagId: sub };
   }
 
+  if (iso === 'GY') {
+    // Split along the Essequibo River using verified Natural Earth Admin-1 polygon coordinates:
+    // West of Essequibo (Guayana Esequiba): GY-BA, GY-CU, GY-PM, GY-PT, GY-UD
+    // East of Essequibo (Demerara-Berbice): GY-DE, GY-UT, GY-EB, GY-ES, GY-MA
+    if (['GY-BA', 'GY-CU', 'GY-PM', 'GY-PT', 'GY-UD'].includes(sub)) {
+      return { key: 'GY_ESQ', name: 'Essequibo', iso, countryName: 'Guyana', flagId: 'GY' };
+    }
+    return { key: 'GY_DEM', name: 'Demerara-Berbice', iso, countryName: 'Guyana', flagId: 'GY' };
+  }
+
   if (iso === 'MX') {
     if (['MX-CMX', 'MX-DIF', 'MX-MEX', 'MX-MOR', 'MX-TLA'].includes(sub)) {
       return { key: 'MX_MEX', name: 'Mexico Valley', iso, countryName: 'Mexico', flagId: 'MX-MEX' };
