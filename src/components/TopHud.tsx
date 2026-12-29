@@ -6,13 +6,21 @@ import {
   Crown,
   FlaskConical,
   Home,
+  Mail,
   Paintbrush,
   Sparkles,
   Swords,
   Users,
 } from 'lucide-react';
 import type { GameState } from '../types/game';
-import { formatGameDate, getNationEconomy, getNationTotalShips, getTechUpgradeCost, getVassalsOf } from '../engine/selectors';
+import {
+  formatGameDate,
+  getNationEconomy,
+  getNationTotalAircraft,
+  getNationTotalShips,
+  getTechUpgradeCost,
+  getVassalsOf,
+} from '../engine/selectors';
 import { FlagImage } from './FlagImage';
 
 interface TopHudProps {
@@ -21,6 +29,7 @@ interface TopHudProps {
   onOpenCustomizer: () => void;
   onOpenVassalManager: () => void;
   onOpenWarModal: () => void;
+  onOpenInbox: () => void;
   onUpgradeTech: () => void;
   onToggleEditorMode: () => void;
   onOpenSwitchNation: () => void;
@@ -34,6 +43,7 @@ export const TopHud: React.FC<TopHudProps> = ({
   onOpenCustomizer,
   onOpenVassalManager,
   onOpenWarModal,
+  onOpenInbox,
   onUpgradeTech,
   onToggleEditorMode,
   onOpenSwitchNation,
@@ -43,6 +53,8 @@ export const TopHud: React.FC<TopHudProps> = ({
   const player = gameState.nations[gameState.playerNationId];
   const econ = getNationEconomy(gameState, player.id);
   const totalShips = getNationTotalShips(gameState, player.id);
+  const totalAircraft = getNationTotalAircraft(gameState, player.id);
+  const inboxCount = (gameState.incomingOffers ?? []).length;
   const vassals = getVassalsOf(gameState, player.id);
   const techCost = getTechUpgradeCost(player);
   const dateStr = formatGameDate(gameState.startYear, gameState.turn, gameState.monthsPerTurn);
@@ -71,7 +83,7 @@ export const TopHud: React.FC<TopHudProps> = ({
               {player.overlordId ? (
                 <span className="text-cyan-300">Vassal of {gameState.nations[player.overlordId]?.name}</span>
               ) : (
-                <span>{econ.territoryCount} Prov · {econ.totalTroops} Troops · ⚓{totalShips}</span>
+                <span>{econ.territoryCount} Prov · {econ.totalTroops} Troops · ⚓{totalShips}{totalAircraft > 0 ? ` · ✈${totalAircraft}` : ''}</span>
               )}
             </div>
           </div>
@@ -140,6 +152,20 @@ export const TopHud: React.FC<TopHudProps> = ({
         >
           <Swords className="w-3.5 h-3.5 text-rose-400" />
           <span>War ({player.atWarWith.length})</span>
+        </button>
+
+        {/* Diplomatic Inbox Button */}
+        <button
+          onClick={onOpenInbox}
+          title="Diplomatic Inbox — Incoming AI Offers"
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition ${
+            inboxCount > 0
+              ? 'bg-amber-500/25 hover:bg-amber-500/35 border-amber-400 text-amber-100 animate-pulse'
+              : 'bg-slate-900/70 hover:bg-slate-800 border-slate-700/80 text-slate-300'
+          }`}
+        >
+          <Mail className={`w-3.5 h-3.5 ${inboxCount > 0 ? 'text-amber-300' : 'text-slate-400'}`} />
+          <span>Inbox{inboxCount > 0 ? ` (${inboxCount})` : ''}</span>
         </button>
       </div>
 

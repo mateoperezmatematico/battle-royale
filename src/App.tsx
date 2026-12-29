@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Crown, Trophy } from 'lucide-react';
 import {
   UNCLAIMED_BRUSH_ID,
+  type AirMissionKind,
   type DifficultyLevel,
   type FlagSpec,
   type GameState,
@@ -16,7 +17,9 @@ import { deriveVassalColor, instantiateScenario } from './data/scenarios';
 import {
   annexVassal,
   breakAlliance,
+  buildAircraft,
   buildStructure,
+  cancelAirOrder,
   cancelOrder,
   cancelNavalOrder,
   buildShips,
@@ -32,12 +35,15 @@ import {
   placateVassal,
   proposeMilitaryAccess,
   proposePeace,
+  proposeRegionExchange,
+  queueAirOrder,
   queueNavalOrder,
   queueOrder,
   recruitTroops,
   releaseVassal,
   relocateCapital,
   resolveTurn,
+  respondToDiplomaticOffer,
   revokeMilitaryAccess,
   setVassalStance,
   setVassalTribute,
@@ -59,6 +65,8 @@ import { PeaceTreatyModal } from './components/PeaceTreatyModal';
 import { ScenarioEditorBar } from './components/ScenarioEditorBar';
 import { SwitchNationModal } from './components/SwitchNationModal';
 import { DiplomacyWarModal } from './components/DiplomacyWarModal';
+import { DiplomaticInboxModal } from './components/DiplomaticInboxModal';
+import { RegionExchangeModal } from './components/RegionExchangeModal';
 import { SeaZonePanel } from './components/SeaZonePanel';
 import { FlagImage } from './components/FlagImage';
 import { DEFAULT_MAP_DISPLAY_SETTINGS } from './components/MapSettingsPopover';
@@ -97,6 +105,9 @@ function normalizeLoadedGameState(parsed: GameState): GameState {
     seaZones,
     pendingNavalOrders: parsed.pendingNavalOrders ?? [],
     lastTurnNavalBattles: parsed.lastTurnNavalBattles ?? [],
+    pendingAirOrders: parsed.pendingAirOrders ?? [],
+    lastTurnAirBattles: parsed.lastTurnAirBattles ?? [],
+    incomingOffers: parsed.incomingOffers ?? [],
   };
 }
 
@@ -113,6 +124,7 @@ export function App() {
   const [selectedTerritoryId, setSelectedTerritoryId] = useState<string | null>(null);
   const [selectedSeaZoneId, setSelectedSeaZoneId] = useState<string | null>(null);
   const [targetingFromId, setTargetingFromId] = useState<string | null>(null);
+  const [airTargeting, setAirTargeting] = useState<{ fromId: string; kind: AirMissionKind; aircraft: number } | null>(null);
   const [attackRatio, setAttackRatio] = useState<number>(0.6);
   const [focusTrigger, setFocusTrigger] = useState<{ territoryId: string; nonce: number } | null>(null);
   const [mapMode, setMapMode] = useState<MapMode>('political');
@@ -146,8 +158,10 @@ export function App() {
     preselectTerritory?: string | null;
   }>({ open: false });
   const [peaceTargetId, setPeaceTargetId] = useState<string | null>(null);
+  const [exchangeTargetId, setExchangeTargetId] = useState<string | null>(null);
   const [showSwitchNationModal, setShowSwitchNationModal] = useState(false);
   const [showWarModal, setShowWarModal] = useState(false);
+  const [showInboxModal, setShowInboxModal] = useState(false);
 
   // Map Editor
   const [editorMode, setEditorMode] = useState(false);
@@ -216,6 +230,7 @@ export function App() {
   const handleEndTurn = useCallback(() => {
     setGameState((prev) => (prev ? resolveTurn(prev) : prev));
     setTargetingFromId(null);
+    setAirTargeting(null);
   }, []);
 
   // Auto-play timer
@@ -235,18 +250,23 @@ export function App() {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.code === 'Escape') {
         setTargetingFromId(null);
+        setAirTargeting(null);
         setCustomizingNationId(null);
         setPeaceTargetId(null);
+        setExchangeTargetId(null);
         setVassalModalOpts({ open: false });
         setShowSwitchNationModal(false);
         setShowWarModal(false);
+        setShowInboxModal(false);
       } else if (
         e.code === 'Space' &&
         !customizingNationId &&
         !peaceTargetId &&
+        !exchangeTargetId &&
         !vassalModalOpts.open &&
         !showSwitchNationModal &&
         !showWarModal &&
+        !showInboxModal &&
         !editorMode
       ) {
         e.preventDefault();
@@ -255,7 +275,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gameState, customizingNationId, peaceTargetId, vassalModalOpts.open, showSwitchNationModal, showWarModal, editorMode, handleEndTurn]);
+  }, [gameState, customizingNationId, peaceTargetId, exchangeTargetId, vassalModalOpts.open, showSwitchNationModal, showWarModal, showInboxModal, editorMode, handleEndTurn]);
 
   const handleSwitchPlayerNation = useCallback(
     (newNationId: string) => {
@@ -509,6 +529,7 @@ export function App() {
         selectedTerritoryId={selectedTerritoryId}
         selectedSeaZoneId={selectedSeaZoneId}
         targetingFromId={targetingFromId}
+        airTargeting={airTargeting}
         attackRatio={attackRatio}
         onChangeAttackRatio={setAttackRatio}
         focusTrigger={focusTrigger}
@@ -528,7 +549,12 @@ export function App() {
         onNavalOrder={(ord) =>
           setGameState((prev) => (prev ? queueNavalOrder(prev, ord) : prev))
         }
+        onAirOrder={(ord) => {
+          setGameState((prev) => (prev ? queueAirOrder(prev, ord) : prev));
+          showToast(`Queued ${ord.kind.replace('_', ' ').toUpperCase()} (${ord.aircraft} sq)!`);
+        }}
         onCancelTargeting={() => setTargetingFromId(null)}
+        onCancelAirTargeting={() => setAirTargeting(null)}
       />
 
       <TopHud
@@ -537,6 +563,7 @@ export function App() {
         onOpenCustomizer={() => setCustomizingNationId(player.id)}
         onOpenVassalManager={() => setVassalModalOpts({ open: true, createMode: false, preselectTerritory: null })}
         onOpenWarModal={() => setShowWarModal(true)}
+        onOpenInbox={() => setShowInboxModal(true)}
         onUpgradeTech={() => setGameState((prev) => (prev ? upgradeTech(prev, prev.playerNationId) : prev))}
         onToggleEditorMode={() => {
           if (editorMode) {
@@ -598,6 +625,17 @@ export function App() {
           onBuild={(tid, kind) =>
             setGameState((prev) => (prev ? buildStructure(prev, tid, kind) : prev))
           }
+          onBuildAircraft={(tid, count) =>
+            setGameState((prev) => (prev ? buildAircraft(prev, tid, count) : prev))
+          }
+          onStartAirTargeting={(fromId, kind, aircraft) => {
+            setTargetingFromId(null);
+            setAirTargeting({ fromId, kind, aircraft });
+          }}
+          onCancelAirOrder={(ordId) =>
+            setGameState((prev) => (prev ? cancelAirOrder(prev, ordId) : prev))
+          }
+          onOpenExchangeModal={(targetId) => setExchangeTargetId(targetId)}
           onRelocateCapital={(tid) =>
             setGameState((prev) => (prev ? relocateCapital(prev, prev.playerNationId, tid) : prev))
           }
@@ -691,7 +729,11 @@ export function App() {
       {!editorMode && (
         <WorldChronicle
           events={gameState.events}
-          pendingOrderCount={gameState.pendingOrders.length + (gameState.pendingNavalOrders?.length ?? 0)}
+          pendingOrderCount={
+            gameState.pendingOrders.length +
+            (gameState.pendingNavalOrders?.length ?? 0) +
+            (gameState.pendingAirOrders?.length ?? 0)
+          }
           autoPlay={autoPlay}
           onToggleAutoPlay={() => setAutoPlay((v) => !v)}
           onEndTurn={handleEndTurn}
@@ -805,6 +847,31 @@ export function App() {
             setShowWarModal(false);
           }}
           onClose={() => setShowWarModal(false)}
+        />
+      )}
+
+      {showInboxModal && (
+        <DiplomaticInboxModal
+          gameState={gameState}
+          onRespond={(offerId, accept) => {
+            const res = respondToDiplomaticOffer(gameState, offerId, accept);
+            setGameState(res.state);
+            showToast(res.message);
+          }}
+          onClose={() => setShowInboxModal(false)}
+        />
+      )}
+
+      {exchangeTargetId && (
+        <RegionExchangeModal
+          gameState={gameState}
+          targetNationId={exchangeTargetId}
+          onPropose={(targetId, proposal) => {
+            const res = proposeRegionExchange(gameState, player.id, targetId, proposal);
+            setGameState(res.state);
+            showToast(res.reason);
+          }}
+          onClose={() => setExchangeTargetId(null)}
         />
       )}
 

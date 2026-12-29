@@ -1,6 +1,6 @@
-import type { GameState, Nation, NavalStack, TerrainType, TerritoryState } from '../types/game';
+import type { GameState, Nation, NavalStack, RegionExchangeProposal, TerrainType, TerritoryState } from '../types/game';
 import { GOVERNMENTS } from '../data/governments';
-import { WORLD_MAP, getAllNeighbors } from '../data/worldMap';
+import { MAP_WIDTH, WORLD_MAP, getAllNeighbors } from '../data/worldMap';
 
 export interface TerrainDef {
   id: TerrainType;
@@ -166,6 +166,47 @@ export function getShipBuildCost(nation: Nation, count: number): { gold: number;
   };
 }
 
+export const AIRBASE_CAPACITY_PER_LEVEL = 6;
+
+export function getAirbaseCapacity(t: TerritoryState): number {
+  return (t.airbaseLevel ?? 0) * AIRBASE_CAPACITY_PER_LEVEL;
+}
+
+export function getAirRange(nation: Nation): number {
+  return 140 + (nation.techLevel - 1) * 32;
+}
+
+export function isInAirRange(fromId: string, toId: string, nation: Nation): boolean {
+  if (fromId === toId) return false;
+  const a = WORLD_MAP.byId[fromId]?.centroid;
+  const b = WORLD_MAP.byId[toId]?.centroid;
+  if (!a || !b) return false;
+  const dx = Math.min(Math.abs(a[0] - b[0]), MAP_WIDTH - Math.abs(a[0] - b[0]));
+  const dy = a[1] - b[1];
+  return Math.hypot(dx, dy) <= getAirRange(nation);
+}
+
+export function getNationTotalAircraft(state: GameState, nationId: string): number {
+  let sum = 0;
+  for (const t of Object.values(state.territories)) {
+    if (t.ownerId === nationId && t.aircraft) sum += t.aircraft;
+  }
+  return sum;
+}
+
+export function getAircraftBuildCost(nation: Nation, count: number): { gold: number; manpower: number } {
+  const goldPer = nation.traits.includes('industrial_engine') ? 36 : 45;
+  return {
+    gold: Math.ceil(count * goldPer),
+    manpower: count * 3,
+  };
+}
+
+export function getAirbaseBuildCost(nation: Nation, currentLevel: number): number {
+  const disc = nation.traits.includes('golden_treasury') ? 0.85 : 1.0;
+  return Math.round((95 + currentLevel * 55) * disc);
+}
+
 export function getTechUpgradeCost(nation: Nation): number {
   const gov = GOVERNMENTS[nation.government];
   let mod = gov.techCostMod;
@@ -256,7 +297,8 @@ export function getNationEconomy(
 
   const upkeepRate = nation.traits.includes('iron_discipline') ? 0.18 : 0.22;
   const totalShips = getNationTotalShips(state, nationId);
-  const armyUpkeep = Math.round(totalTroops * upkeepRate + totalShips * 1.5);
+  const totalAircraft = getNationTotalAircraft(state, nationId);
+  const armyUpkeep = Math.round(totalTroops * upkeepRate + totalShips * 1.5 + totalAircraft * 2.0);
 
   let mpMult = 1 + gov.manpowerMod;
   if (nation.traits.includes('blitz_logistics')) mpMult += 0.2;
@@ -394,6 +436,95 @@ export function getBecomeVassalAcceptance(state: GameState, actorId: string, tar
     ? `${target.name} agrees to accept you as their vassal state.`
     : `${target.name} declines to become your overlord (improve relations or seek a stronger realm).`;
   return { score, accepted, reason };
+}
+
+export function getProvinceExchangeValue(
+  state: GameState,
+  territoryId: string,
+  perspectiveNationId: string
+): number {
+  const t = state.territories[territoryId];
+  if (!t) return 0;
+  let val =
+    t.economy * 16 +
+    t.barracks * 28 +
+    t.fortLevel * 22 +
+    (t.airbaseLevel ?? 0) * 35 +
+    30;
+  const bordersSelf = getAllNeighbors(territoryId).some(
+    (nid) => state.territories[nid]?.ownerId === perspectiveNationId
+  );
+  if (bordersSelf) {
+    val += 25;
+  } else if (t.ownerId === perspectiveNationId) {
+    // Isolated enclave is easier to trade away
+    val -= 20;
+  }
+  return Math.max(15, val);
+}
+
+export function getRegionExchangeAcceptance(
+  state: GameState,
+  proposerId: string,
+  targetId: string,
+  proposal: RegionExchangeProposal
+): { score: number; accepted: boolean; reason: string; giveValue: number; receiveValue: number } {
+  const proposer = state.nations[proposerId];
+  const target = state.nations[targetId];
+  if (!proposer || !target || proposer.isEliminated || target.isEliminated || proposerId === targetId) {
+    return { score: -999, accepted: false, reason: 'Invalid nations.', giveValue: 0, receiveValue: 0 };
+  }
+  if (proposer.atWarWith.includes(targetId)) {
+    return { score: -999, accepted: false, reason: 'Cannot exchange regions while at war.', giveValue: 0, receiveValue: 0 };
+  }
+  const giveIds = Array.from(new Set(proposal.giveTerritoryIds));
+  const recvIds = Array.from(new Set(proposal.receiveTerritoryIds));
+  const giveGold = Math.max(0, Math.round(proposal.giveGold));
+  const recvGold = Math.max(0, Math.round(proposal.receiveGold));
+
+  if (giveIds.length === 0 && recvIds.length === 0 && giveGold === 0 && recvGold === 0) {
+    return { score: 0, accepted: false, reason: 'Select provinces or gold to exchange.', giveValue: 0, receiveValue: 0 };
+  }
+  if (giveGold > proposer.treasury) {
+    return { score: -999, accepted: false, reason: 'Insufficient gold to offer.', giveValue: 0, receiveValue: 0 };
+  }
+  if (recvGold > target.treasury) {
+    return { score: -999, accepted: false, reason: `${target.name} cannot afford that much gold.`, giveValue: 0, receiveValue: 0 };
+  }
+  for (const tid of giveIds) {
+    if (state.territories[tid]?.ownerId !== proposerId) {
+      return { score: -999, accepted: false, reason: 'You do not own all offered provinces.', giveValue: 0, receiveValue: 0 };
+    }
+    if (tid === proposer.capitalId) {
+      return { score: -999, accepted: false, reason: 'Cannot trade away your capital.', giveValue: 0, receiveValue: 0 };
+    }
+  }
+  for (const tid of recvIds) {
+    if (state.territories[tid]?.ownerId !== targetId) {
+      return { score: -999, accepted: false, reason: 'Target does not own all requested provinces.', giveValue: 0, receiveValue: 0 };
+    }
+    if (tid === target.capitalId) {
+      return { score: -999, accepted: false, reason: `Cannot demand ${target.name}'s capital.`, giveValue: 0, receiveValue: 0 };
+    }
+  }
+
+  let giveValue = giveGold;
+  for (const tid of giveIds) giveValue += getProvinceExchangeValue(state, tid, targetId);
+  let receiveValue = recvGold;
+  for (const tid of recvIds) receiveValue += getProvinceExchangeValue(state, tid, targetId);
+
+  const rel = target.relations[proposerId] ?? 0;
+  let bonus = Math.round(rel * 0.4);
+  if (target.overlordId === proposerId) bonus += 65;
+  if (proposer.allies.includes(targetId)) bonus += 20;
+  if (proposer.traits.includes('diplomatic_corps')) bonus += 18;
+
+  const score = Math.round(giveValue - receiveValue + bonus);
+  const accepted = score >= 0 && (giveValue > 0 || receiveValue > 0);
+  const reason = accepted
+    ? `${target.name} accepts this fair territorial exchange.`
+    : `${target.name} wants more value (offer more gold or higher-value provinces).`;
+  return { score, accepted, reason, giveValue, receiveValue };
 }
 
 export function getPeaceTermsAcceptance(

@@ -13,6 +13,7 @@ import {
   Handshake,
   Heart,
   Landmark,
+  Plane,
   Shield,
   ShieldAlert,
   Sparkles,
@@ -20,12 +21,16 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { GameState, PendingNavalOrder } from '../types/game';
+import type { AirMissionKind, GameState, PendingNavalOrder } from '../types/game';
 import { GOVERNMENTS } from '../data/governments';
 import { WORLD_MAP, getAllNeighbors, isSeaCrossing } from '../data/worldMap';
 import { COLONIZE_GOLD_COST, COLONIZE_MANPOWER_COST, SHIP_TRANSPORT_CAPACITY } from '../engine/gameEngine';
 import {
   TERRAIN_DEFS,
+  getAirRange,
+  getAirbaseBuildCost,
+  getAirbaseCapacity,
+  getAircraftBuildCost,
   getBecomeVassalAcceptance,
   getFleetInSeaZone,
   getMilitaryAccessAcceptance,
@@ -48,7 +53,11 @@ interface TerritoryPanelProps {
   onQueueOrder: (fromId: string, toId: string, troops: number, actingNationId?: string) => void;
   onCancelOrder: (orderId: string) => void;
   onRecruit: (territoryId: string, count: number) => void;
-  onBuild: (territoryId: string, kind: 'economy' | 'barracks' | 'fort') => void;
+  onBuild: (territoryId: string, kind: 'economy' | 'barracks' | 'fort' | 'airbase') => void;
+  onBuildAircraft: (territoryId: string, count: number) => void;
+  onStartAirTargeting: (fromId: string, kind: AirMissionKind, aircraft: number) => void;
+  onCancelAirOrder: (orderId: string) => void;
+  onOpenExchangeModal: (targetId: string) => void;
   onRelocateCapital: (territoryId: string) => void;
   onReleaseSingleTerritoryAsVassal: (territoryId: string) => void;
   onGrantToVassal: (vassalId: string, territoryId: string) => void;
@@ -82,6 +91,10 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
   onCancelOrder,
   onRecruit,
   onBuild,
+  onBuildAircraft,
+  onStartAirTargeting,
+  onCancelAirOrder,
+  onOpenExchangeModal,
   onRelocateCapital,
   onReleaseSingleTerritoryAsVassal,
   onGrantToVassal,
@@ -126,6 +139,7 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
   const [recruitAmount, setRecruitAmount] = useState(10);
   const [grantVassalId, setGrantVassalId] = useState('');
   const [targetSeaZoneId, setTargetSeaZoneId] = useState('');
+  const [airMissionKind, setAirMissionKind] = useState<AirMissionKind>('cas');
 
   useEffect(() => {
     setSendAmount(Math.max(1, Math.floor(availableToSend * 0.6)));
@@ -619,7 +633,114 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                 </span>
                 <span className="text-amber-300 tabular-nums">{tState.fortLevel >= 5 ? 'MAX' : `${fortCost}g`}</span>
               </button>
+              <button
+                disabled={(tState.airbaseLevel ?? 0) >= 3 || player.treasury < getAirbaseBuildCost(player, tState.airbaseLevel ?? 0)}
+                onClick={() => onBuild(territoryId, 'airbase')}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-xs disabled:opacity-40"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Plane className="w-3.5 h-3.5 text-cyan-400" />
+                  {(tState.airbaseLevel ?? 0) === 0 ? 'Build Airbase' : `Upgrade Airbase (${tState.airbaseLevel}/3)`}
+                </span>
+                <span className="text-amber-300 tabular-nums">
+                  {(tState.airbaseLevel ?? 0) >= 3 ? 'MAX' : `${getAirbaseBuildCost(player, tState.airbaseLevel ?? 0)}g`}
+                </span>
+              </button>
             </div>
+
+            {/* Airbase & Aviation Wing */}
+            {(tState.airbaseLevel ?? 0) > 0 && (() => {
+              const airCap = getAirbaseCapacity(tState);
+              const stationedAir = tState.aircraft ?? 0;
+              const queuedAirFromHere = (gameState.pendingAirOrders ?? []).filter(
+                (o) => o.nationId === player.id && o.fromId === territoryId
+              );
+              const queuedAirCount = queuedAirFromHere.reduce((a, o) => a + o.aircraft, 0);
+              const availAir = Math.max(0, stationedAir - queuedAirCount);
+              const aCost1 = getAircraftBuildCost(player, 1);
+              const aCost3 = getAircraftBuildCost(player, 3);
+              const airRange = getAirRange(player);
+              return (
+                <div className="glass-subtle rounded-xl p-3 space-y-2 border border-cyan-500/30">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-cyan-200 flex items-center gap-1.5">
+                      <Plane className="w-3.5 h-3.5 text-cyan-400" />
+                      Airbase Lv.{tState.airbaseLevel} · Wing
+                    </span>
+                    <span className="text-[10px] text-slate-300 tabular-nums">
+                      ✈{stationedAir}/{airCap} · R{airRange}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      disabled={stationedAir >= airCap || player.treasury < aCost1.gold || player.manpower < aCost1.manpower}
+                      onClick={() => onBuildAircraft(territoryId, 1)}
+                      className="py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-semibold disabled:opacity-40"
+                    >
+                      +1 Sq ({aCost1.gold}g)
+                    </button>
+                    <button
+                      disabled={stationedAir >= airCap || player.treasury < aCost3.gold || player.manpower < aCost3.manpower}
+                      onClick={() => onBuildAircraft(territoryId, Math.min(3, airCap - stationedAir))}
+                      className="py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 text-white text-[11px] font-semibold disabled:opacity-40"
+                    >
+                      +{Math.min(3, Math.max(1, airCap - stationedAir))} Sq ({getAircraftBuildCost(player, Math.min(3, Math.max(1, airCap - stationedAir))).gold}g)
+                    </button>
+                  </div>
+
+                  {availAir > 0 && (
+                    <div className="space-y-1.5 pt-1 border-t border-slate-800">
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            { id: 'cas' as AirMissionKind, label: 'CAS' },
+                            { id: 'strat_bomb' as AirMissionKind, label: 'Bomb' },
+                            { id: 'air_superiority' as AirMissionKind, label: 'Air Sup' },
+                            { id: 'rebase' as AirMissionKind, label: 'Rebase' },
+                          ] as const
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            onClick={() => setAirMissionKind(m.id)}
+                            className={`py-1 rounded text-[10px] font-semibold border transition ${
+                              airMissionKind === m.id
+                                ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        onClick={() => onStartAirTargeting(territoryId, airMissionKind, availAir)}
+                        className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold"
+                      >
+                        <Crosshair className="w-3 h-3" />
+                        Launch {airMissionKind.replace('_', ' ').toUpperCase()} ({availAir} sq) on Map
+                      </button>
+                    </div>
+                  )}
+
+                  {queuedAirFromHere.length > 0 && (
+                    <div className="pt-1.5 border-t border-slate-800 space-y-1">
+                      <div className="text-[10px] text-cyan-300 font-semibold">Queued Air Missions:</div>
+                      {queuedAirFromHere.map((ao) => (
+                        <div key={ao.id} className="flex items-center justify-between text-[10.5px] bg-slate-900/90 px-2 py-1 rounded">
+                          <span className="truncate">
+                            ✈{ao.aircraft} {ao.kind.replace('_', ' ')} → {WORLD_MAP.byId[ao.toId]?.name ?? ao.toId}
+                          </span>
+                          <button onClick={() => onCancelAirOrder(ao.id)} className="text-rose-400 hover:text-rose-300 ml-2 shrink-0">
+                            Cancel
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Province Sovereignty Actions */}
             {owner.capitalId !== territoryId && (
@@ -844,6 +965,17 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                       {hasTrade ? 'Trade Active' : 'Trade (50g)'}
                     </button>
                   </div>
+                )}
+
+                {/* Region Exchange (peaceful province/gold trade) */}
+                {!isAtWar && (
+                  <button
+                    onClick={() => onOpenExchangeModal(owner.id)}
+                    className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[11px] font-medium transition"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                    Exchange Regions / Trade Gold
+                  </button>
                 )}
 
                 {/* Army Pass Pact (Mutual Military Access) */}

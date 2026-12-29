@@ -2324,6 +2324,28 @@ export function instantiateScenario(
     seaZones[chosenSz] = { ownerId: nation.id, ships, embarkedTroops: 0 };
   }
 
+  // Seed starting Airbases & Aircraft Squadrons for modern/industrial scenarios (1914+)
+  if (scenario.startYear >= 1914 && !scenario.isShattered) {
+    for (const nation of Object.values(nations)) {
+      const ownedIds = ownedByNation.get(nation.id) ?? [];
+      if (ownedIds.length === 0 || !nation.capitalId) continue;
+      const cap = territories[nation.capitalId];
+      if (!cap) continue;
+      if (ownedIds.length >= 4 || nation.techLevel >= 2) {
+        cap.airbaseLevel = ownedIds.length >= 15 ? 2 : 1;
+        let sq = 1;
+        if (scenario.startYear === 1914) {
+          sq = ownedIds.length >= 15 ? 2 : 1;
+        } else if (scenario.startYear <= 1939) {
+          sq = ownedIds.length >= 20 ? 5 : ownedIds.length >= 8 ? 3 : 2;
+        } else {
+          sq = ownedIds.length >= 20 ? 6 : ownedIds.length >= 8 ? 4 : 3;
+        }
+        cap.aircraft = Math.min(cap.airbaseLevel * 6, sq);
+      }
+    }
+  }
+
   return {
     scenarioId: scenario.id,
     scenarioTitle: scenario.title,
@@ -2339,6 +2361,9 @@ export function instantiateScenario(
     seaZones,
     pendingNavalOrders: [],
     lastTurnNavalBattles: [],
+    pendingAirOrders: [],
+    lastTurnAirBattles: [],
+    incomingOffers: [],
     events: [
       {
         id: 'init-1',

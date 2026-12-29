@@ -133,6 +133,47 @@ export interface NavalBattleArrow {
   color: string;
 }
 
+export type AirMissionKind = 'rebase' | 'air_superiority' | 'cas' | 'strat_bomb';
+
+export interface PendingAirOrder {
+  id: string;
+  nationId: string;
+  kind: AirMissionKind;
+  fromId: string;
+  toId: string;
+  aircraft: number;
+}
+
+export interface AirBattleArrow {
+  id: string;
+  fromId: string;
+  toId: string;
+  kind: AirMissionKind | 'dogfight';
+  attackerId: string;
+  defenderId: string;
+  won: boolean;
+  color: string;
+}
+
+export interface RegionExchangeProposal {
+  giveTerritoryIds: string[];
+  receiveTerritoryIds: string[];
+  giveGold: number;
+  receiveGold: number;
+}
+
+export type DiplomaticOfferKind = 'alliance' | 'military_access' | 'trade_pact' | 'peace' | 'region_exchange';
+
+export interface DiplomaticOffer {
+  id: string;
+  fromId: string;
+  toId: string;
+  kind: DiplomaticOfferKind;
+  turn: number;
+  summary: string;
+  exchange?: RegionExchangeProposal;
+}
+
 export interface TerritoryStatic {
   id: string;
   iso2: string; // country ISO2 (for backward compat & national flag fallback)
@@ -164,6 +205,8 @@ export interface TerritoryState {
   economy: number; // 1..20
   barracks: number; // 0..5
   fortLevel: number; // 0..5
+  airbaseLevel?: number; // 0..3
+  aircraft?: number; // stationed squadrons
   stationedArmies?: Record<string, number>; // foreign passing armies (military access / vassals)
 }
 
@@ -307,6 +350,9 @@ export interface GameState {
   seaZones: Record<string, SeaZoneState | null>;
   pendingNavalOrders: PendingNavalOrder[];
   lastTurnNavalBattles?: NavalBattleArrow[];
+  pendingAirOrders?: PendingAirOrder[];
+  lastTurnAirBattles?: AirBattleArrow[];
+  incomingOffers?: DiplomaticOffer[];
   events: TurnEvent[];
   victoryAchieved: boolean;
   sandboxContinued: boolean;

@@ -4,8 +4,10 @@ import type {
   GovernmentId,
   Nation,
   NationCustomizationPatch,
+  PendingAirOrder,
   PendingNavalOrder,
   PendingOrder,
+  RegionExchangeProposal,
   SeaZoneState,
   TurnEvent,
   VassalStance,
@@ -16,18 +18,23 @@ import { deriveVassalColor } from '../data/scenarios';
 import {
   TERRAIN_DEFS,
   buildOwnershipIndex,
+  getAirbaseBuildCost,
+  getAirbaseCapacity,
+  getAircraftBuildCost,
   getBecomeVassalAcceptance,
   getMilitaryAccessAcceptance,
   getNationEconomy,
   getNationTerritories,
   getPeaceTermsAcceptance,
   getRecruitCost,
+  getRegionExchangeAcceptance,
   getShipBuildCost,
   getTechUpgradeCost,
   getTotalControlledTerritories,
   getVassalizationAcceptance,
   getVassalsOf,
   hasMilitaryAccess,
+  isInAirRange,
 } from './selectors';
 import { computeAiDecisions } from './aiEngine';
 
@@ -69,6 +76,18 @@ function cloneState(state: GameState): GameState {
     seaZones: clonedSeaZones,
     pendingNavalOrders: (state.pendingNavalOrders ?? []).map((o) => ({ ...o })),
     lastTurnNavalBattles: [...(state.lastTurnNavalBattles ?? [])],
+    pendingAirOrders: (state.pendingAirOrders ?? []).map((o) => ({ ...o })),
+    lastTurnAirBattles: [...(state.lastTurnAirBattles ?? [])],
+    incomingOffers: (state.incomingOffers ?? []).map((off) => ({
+      ...off,
+      exchange: off.exchange
+        ? {
+            ...off.exchange,
+            giveTerritoryIds: [...off.exchange.giveTerritoryIds],
+            receiveTerritoryIds: [...off.exchange.receiveTerritoryIds],
+          }
+        : undefined,
+    })),
     events: [...state.events],
   };
 }
@@ -156,7 +175,7 @@ export function recruitTroops(state: GameState, territoryId: string, count: numb
 export function buildStructure(
   state: GameState,
   territoryId: string,
-  kind: 'economy' | 'barracks' | 'fort'
+  kind: 'economy' | 'barracks' | 'fort' | 'airbase'
 ): GameState {
   const t = state.territories[territoryId];
   if (!t || !t.ownerId) return state;
@@ -171,6 +190,10 @@ export function buildStructure(
   } else if (kind === 'barracks') {
     if (t.barracks >= 5) return state;
     cost = Math.round((70 + t.barracks * 28) * discount);
+  } else if (kind === 'airbase') {
+    const curLv = t.airbaseLevel ?? 0;
+    if (curLv >= 3) return state;
+    cost = getAirbaseBuildCost(nation, curLv);
   } else {
     if (t.fortLevel >= 5) return state;
     const fortDisc = nation.traits.includes('fortress_mentality') ? 0.78 : 1.0;
@@ -183,8 +206,134 @@ export function buildStructure(
   next.nations[nation.id].treasury -= cost;
   if (kind === 'economy') next.territories[territoryId].economy += 1;
   else if (kind === 'barracks') next.territories[territoryId].barracks += 1;
-  else next.territories[territoryId].fortLevel += 1;
+  else if (kind === 'airbase') {
+    next.territories[territoryId].airbaseLevel = (next.territories[territoryId].airbaseLevel ?? 0) + 1;
+    if (nation.isPlayer) {
+      addEvent(
+        next,
+        'economy',
+        `Constructed Airbase Lv.${next.territories[territoryId].airbaseLevel} in ${WORLD_MAP.byId[territoryId]?.name ?? territoryId}.`,
+        [nation.id],
+        territoryId
+      );
+    }
+  } else next.territories[territoryId].fortLevel += 1;
   return next;
+}
+
+export function buildAircraft(state: GameState, territoryId: string, count: number): GameState {
+  const t = state.territories[territoryId];
+  if (!t || !t.ownerId || count <= 0) return state;
+  if ((t.airbaseLevel ?? 0) <= 0) return state;
+  const nation = state.nations[t.ownerId];
+  if (!nation || nation.isEliminated) return state;
+
+  const cap = getAirbaseCapacity(t);
+  const cur = t.aircraft ?? 0;
+  const actual = Math.min(count, Math.max(0, cap - cur));
+  if (actual <= 0) return state;
+
+  const { gold, manpower } = getAircraftBuildCost(nation, actual);
+  if (nation.treasury < gold || nation.manpower < manpower) return state;
+
+  const next = cloneState(state);
+  next.nations[nation.id].treasury -= gold;
+  next.nations[nation.id].manpower -= manpower;
+  next.territories[territoryId].aircraft = cur + actual;
+  if (nation.isPlayer) {
+    addEvent(
+      next,
+      'economy',
+      `Deployed ${actual} aircraft squadron${actual > 1 ? 's' : ''} at ${WORLD_MAP.byId[territoryId]?.name ?? territoryId}.`,
+      [nation.id],
+      territoryId
+    );
+  }
+  return next;
+}
+
+export function queueAirOrder(
+  state: GameState,
+  order: Omit<PendingAirOrder, 'id'>
+): GameState {
+  const fromT = state.territories[order.fromId];
+  const toT = state.territories[order.toId];
+  const nation = state.nations[order.nationId];
+  if (!fromT || !toT || !nation || nation.isEliminated || fromT.ownerId !== order.nationId) return state;
+  if (!isInAirRange(order.fromId, order.toId, nation)) return state;
+
+  const alreadyQueued = (state.pendingAirOrders ?? [])
+    .filter((o) => o.nationId === order.nationId && o.fromId === order.fromId)
+    .reduce((acc, o) => acc + o.aircraft, 0);
+  const available = Math.max(0, (fromT.aircraft ?? 0) - alreadyQueued);
+  let aircraft = Math.min(order.aircraft, available);
+  if (aircraft <= 0) return state;
+
+  const targetOwner = toT.ownerId;
+  if (order.kind === 'rebase') {
+    if (!targetOwner || (targetOwner !== order.nationId && !hasMilitaryAccess(state, order.nationId, targetOwner))) {
+      return state;
+    }
+    if ((toT.airbaseLevel ?? 0) <= 0) return state;
+    const incomingRebase = (state.pendingAirOrders ?? [])
+      .filter((o) => o.kind === 'rebase' && o.toId === order.toId)
+      .reduce((acc, o) => acc + o.aircraft, 0);
+    const freeSlots = Math.max(0, getAirbaseCapacity(toT) - (toT.aircraft ?? 0) - incomingRebase);
+    aircraft = Math.min(aircraft, freeSlots);
+    if (aircraft <= 0) return state;
+  }
+
+  let next = cloneState(state);
+  if (order.kind === 'cas' || order.kind === 'strat_bomb') {
+    if (!targetOwner) return state;
+    if (targetOwner !== order.nationId) {
+      if (hasMilitaryAccess(next, order.nationId, targetOwner) || next.nations[order.nationId].allies.includes(targetOwner)) {
+        return state;
+      }
+      if (!next.nations[order.nationId].atWarWith.includes(targetOwner)) {
+        next = declareWar(next, order.nationId, targetOwner);
+      }
+    }
+  }
+
+  if (!next.pendingAirOrders) next.pendingAirOrders = [];
+  next.pendingAirOrders.push({
+    id: `air-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    nationId: order.nationId,
+    kind: order.kind,
+    fromId: order.fromId,
+    toId: order.toId,
+    aircraft,
+  });
+  return next;
+}
+
+export function cancelAirOrder(state: GameState, orderId: string): GameState {
+  const next = cloneState(state);
+  next.pendingAirOrders = (next.pendingAirOrders ?? []).filter((o) => o.id !== orderId);
+  return next;
+}
+
+function evacuateCapturedAircraft(state: GameState, territoryId: string, oldOwnerId: string, lossFactor = 0.5): void {
+  const t = state.territories[territoryId];
+  const count = t?.aircraft ?? 0;
+  if (!t || count <= 0) return;
+  t.aircraft = 0;
+
+  const survivors = Math.floor(count * (1 - lossFactor));
+  if (survivors <= 0) return;
+
+  const fallbackAirbase = Object.values(state.territories).find(
+    (other) =>
+      other.id !== territoryId &&
+      other.ownerId === oldOwnerId &&
+      (other.airbaseLevel ?? 0) > 0 &&
+      (other.aircraft ?? 0) < getAirbaseCapacity(other)
+  );
+  if (fallbackAirbase) {
+    const free = getAirbaseCapacity(fallbackAirbase) - (fallbackAirbase.aircraft ?? 0);
+    fallbackAirbase.aircraft = (fallbackAirbase.aircraft ?? 0) + Math.min(survivors, free);
+  }
 }
 
 export function upgradeTech(state: GameState, nationId: string): GameState {
@@ -887,14 +1036,19 @@ export function declareIndependence(state: GameState, vassalId: string): GameSta
 
 // --- DIPLOMACY ---
 
-export function declareWar(state: GameState, attackerId: string, targetId: string): GameState {
+export function declareWar(
+  state: GameState,
+  attackerId: string,
+  targetId: string,
+  skipAllyReactions = false
+): GameState {
   if (attackerId === targetId) return state;
   const attacker = state.nations[attackerId];
   const target = state.nations[targetId];
   if (!attacker || !target || attacker.isEliminated || target.isEliminated) return state;
   if (attacker.atWarWith.includes(targetId)) return state;
 
-  const next = cloneState(state);
+  let next = cloneState(state);
   const a = next.nations[attackerId];
   const b = next.nations[targetId];
 
@@ -941,7 +1095,228 @@ export function declareWar(state: GameState, attackerId: string, targetId: strin
   }
 
   addEvent(next, 'war', `${a.name} declared war on ${b.name}!`, [attackerId, targetId]);
+
+  // Reactive AI Ally Diplomacy: allies of target revoke Army Pass Pacts, drop trade & honor alliance
+  if (!skipAllyReactions) {
+    const targetAllies = [...next.nations[targetId].allies];
+    for (const allyId of targetAllies) {
+      const ally = next.nations[allyId];
+      if (!ally || ally.isEliminated || ally.isPlayer || allyId === attackerId) continue;
+      if (ally.atWarWith.includes(attackerId)) continue;
+
+      ally.relations[attackerId] = Math.max(-100, (ally.relations[attackerId] ?? 0) - 45);
+      next.nations[attackerId].relations[allyId] = Math.max(
+        -100,
+        (next.nations[attackerId].relations[allyId] ?? 0) - 45
+      );
+
+      // Revoke Army Pass Pact with aggressor immediately
+      const hadAccess =
+        (ally.militaryAccess ?? []).includes(attackerId) ||
+        (next.nations[attackerId].militaryAccess ?? []).includes(allyId);
+      if (hadAccess && ally.overlordId !== attackerId && next.nations[attackerId].overlordId !== allyId) {
+        ally.militaryAccess = (ally.militaryAccess ?? []).filter((id) => id !== attackerId);
+        next.nations[attackerId].militaryAccess = (next.nations[attackerId].militaryAccess ?? []).filter(
+          (id) => id !== allyId
+        );
+        repatriateStationedArmies(next, attackerId, allyId);
+        repatriateStationedArmies(next, allyId, attackerId);
+        addEvent(
+          next,
+          'system',
+          `${ally.name} revoked its Army Pass Pact with ${next.nations[attackerId].name} after the attack on ${next.nations[targetId].name}!`,
+          [allyId, attackerId, targetId]
+        );
+      }
+
+      // Sever trade pacts with aggressor
+      ally.tradePacts = ally.tradePacts.filter((id) => id !== attackerId);
+      next.nations[attackerId].tradePacts = next.nations[attackerId].tradePacts.filter((id) => id !== allyId);
+
+      // Honor defensive alliance if not torn between both allies
+      if (!ally.allies.includes(attackerId) && (ally.relations[targetId] ?? 0) >= 15) {
+        const allyName = ally.name;
+        const tName = next.nations[targetId].name;
+        const aName = next.nations[attackerId].name;
+        next = declareWar(next, allyId, attackerId, true);
+        addEvent(
+          next,
+          'war',
+          `${allyName} honored its alliance with ${tName} and declared war on ${aName}!`,
+          [allyId, attackerId, targetId]
+        );
+      }
+    }
+  }
+
   return next;
+}
+
+function transferProvincePeacefully(state: GameState, territoryId: string, newOwnerId: string): void {
+  const t = state.territories[territoryId];
+  if (!t || !t.ownerId || t.ownerId === newOwnerId) return;
+  const oldOwnerId = t.ownerId;
+  const oldOwner = state.nations[oldOwnerId];
+
+  // Evacuate old owner's garrison back to their homeland
+  const evacuatedTroops = Math.max(0, t.troops);
+  if (evacuatedTroops > 0 && oldOwner) {
+    const dest =
+      oldOwner.capitalId && oldOwner.capitalId !== territoryId && state.territories[oldOwner.capitalId]?.ownerId === oldOwnerId
+        ? state.territories[oldOwner.capitalId]
+        : Object.values(state.territories).find((x) => x.id !== territoryId && x.ownerId === oldOwnerId);
+    if (dest) dest.troops += evacuatedTroops;
+    else oldOwner.manpower += evacuatedTroops;
+  }
+
+  evacuateCapturedAircraft(state, territoryId, oldOwnerId, 0);
+  state.pendingOrders = state.pendingOrders.filter((o) => o.fromId !== territoryId && o.toId !== territoryId);
+  state.pendingAirOrders = (state.pendingAirOrders ?? []).filter((o) => o.fromId !== territoryId && o.toId !== territoryId);
+
+  t.ownerId = newOwnerId;
+  t.troops = 5;
+}
+
+export function executeRegionExchange(
+  state: GameState,
+  proposerId: string,
+  targetId: string,
+  proposal: RegionExchangeProposal
+): GameState {
+  const next = cloneState(state);
+  const p = next.nations[proposerId];
+  const t = next.nations[targetId];
+  if (!p || !t) return state;
+
+  const giveGold = Math.max(0, Math.round(proposal.giveGold));
+  const recvGold = Math.max(0, Math.round(proposal.receiveGold));
+  p.treasury = Math.max(0, p.treasury - giveGold + recvGold);
+  t.treasury = Math.max(0, t.treasury - recvGold + giveGold);
+
+  const givenNames: string[] = [];
+  const recvNames: string[] = [];
+  for (const tid of proposal.giveTerritoryIds) {
+    if (next.territories[tid]?.ownerId === proposerId && tid !== p.capitalId) {
+      transferProvincePeacefully(next, tid, targetId);
+      givenNames.push(WORLD_MAP.byId[tid]?.name ?? tid);
+    }
+  }
+  for (const tid of proposal.receiveTerritoryIds) {
+    if (next.territories[tid]?.ownerId === targetId && tid !== t.capitalId) {
+      transferProvincePeacefully(next, tid, proposerId);
+      recvNames.push(WORLD_MAP.byId[tid]?.name ?? tid);
+    }
+  }
+
+  p.relations[targetId] = Math.min(100, (p.relations[targetId] ?? 0) + 10);
+  t.relations[proposerId] = Math.min(100, (t.relations[proposerId] ?? 0) + 10);
+
+  const gStr = givenNames.length > 0 ? givenNames.slice(0, 3).join(', ') : giveGold > 0 ? `${giveGold}g` : 'nothing';
+  const rStr = recvNames.length > 0 ? recvNames.slice(0, 3).join(', ') : recvGold > 0 ? `${recvGold}g` : 'nothing';
+  addEvent(
+    next,
+    'alliance',
+    `Region Exchange: ${p.name} traded (${gStr}) with ${t.name} for (${rStr}).`,
+    [proposerId, targetId],
+    proposal.receiveTerritoryIds[0] ?? proposal.giveTerritoryIds[0]
+  );
+  return next;
+}
+
+export function proposeRegionExchange(
+  state: GameState,
+  proposerId: string,
+  targetId: string,
+  proposal: RegionExchangeProposal
+): { state: GameState; accepted: boolean; reason: string } {
+  const check = getRegionExchangeAcceptance(state, proposerId, targetId, proposal);
+  if (!check.accepted) {
+    return { state, accepted: false, reason: check.reason };
+  }
+  return {
+    state: executeRegionExchange(state, proposerId, targetId, proposal),
+    accepted: true,
+    reason: check.reason,
+  };
+}
+
+export function respondToDiplomaticOffer(
+  state: GameState,
+  offerId: string,
+  accept: boolean
+): { state: GameState; message: string } {
+  const offer = (state.incomingOffers ?? []).find((o) => o.id === offerId);
+  if (!offer) return { state, message: 'Offer no longer available.' };
+
+  let next = cloneState(state);
+  next.incomingOffers = (next.incomingOffers ?? []).filter((o) => o.id !== offerId);
+  const sender = next.nations[offer.fromId];
+  const receiver = next.nations[offer.toId];
+  if (!sender || !receiver || sender.isEliminated) {
+    return { state: next, message: 'Sender nation is no longer active.' };
+  }
+
+  if (!accept) {
+    sender.relations[receiver.id] = Math.max(-100, (sender.relations[receiver.id] ?? 0) - 6);
+    addEvent(next, 'system', `${receiver.name} declined ${sender.name}'s ${offer.kind.replace('_', ' ')} proposal.`, [sender.id, receiver.id]);
+    return { state: next, message: `Declined proposal from ${sender.name}.` };
+  }
+
+  if (offer.kind === 'alliance') {
+    if (!sender.atWarWith.includes(receiver.id)) {
+      if (!sender.allies.includes(receiver.id)) sender.allies.push(receiver.id);
+      if (!receiver.allies.includes(sender.id)) receiver.allies.push(sender.id);
+      sender.relations[receiver.id] = Math.min(100, (sender.relations[receiver.id] ?? 0) + 25);
+      receiver.relations[sender.id] = Math.min(100, (receiver.relations[sender.id] ?? 0) + 25);
+      addEvent(next, 'alliance', `${receiver.name} accepted ${sender.name}'s offer and forged a Grand Alliance!`, [sender.id, receiver.id]);
+      return { state: next, message: `Grand Alliance formed with ${sender.name}!` };
+    }
+  } else if (offer.kind === 'military_access') {
+    if (!sender.atWarWith.includes(receiver.id)) {
+      ensureMilitaryAccess(next, sender.id, receiver.id);
+      addEvent(next, 'alliance', `${receiver.name} accepted ${sender.name}'s mutual Army Pass Pact!`, [sender.id, receiver.id]);
+      return { state: next, message: `Army Pass Pact active with ${sender.name}!` };
+    }
+  } else if (offer.kind === 'trade_pact') {
+    if (!sender.atWarWith.includes(receiver.id)) {
+      if (!sender.tradePacts.includes(receiver.id)) sender.tradePacts.push(receiver.id);
+      if (!receiver.tradePacts.includes(sender.id)) receiver.tradePacts.push(sender.id);
+      sender.relations[receiver.id] = Math.min(100, (sender.relations[receiver.id] ?? 0) + 12);
+      receiver.relations[sender.id] = Math.min(100, (receiver.relations[sender.id] ?? 0) + 12);
+      addEvent(next, 'economy', `${receiver.name} signed a Trade Pact with ${sender.name}.`, [sender.id, receiver.id]);
+      return { state: next, message: `Trade Pact signed with ${sender.name}!` };
+    }
+  } else if (offer.kind === 'peace') {
+    sender.atWarWith = sender.atWarWith.filter((id) => id !== receiver.id);
+    receiver.atWarWith = receiver.atWarWith.filter((id) => id !== sender.id);
+    sender.truces[receiver.id] = next.turn + 5;
+    receiver.truces[sender.id] = next.turn + 5;
+    next.pendingOrders = next.pendingOrders.filter(
+      (o) =>
+        !(o.nationId === sender.id && next.territories[o.toId]?.ownerId === receiver.id) &&
+        !(o.nationId === receiver.id && next.territories[o.toId]?.ownerId === sender.id)
+    );
+    for (const v of getVassalsOf(next, receiver.id)) {
+      v.atWarWith = v.atWarWith.filter((id) => id !== sender.id);
+      sender.atWarWith = sender.atWarWith.filter((id) => id !== v.id);
+    }
+    addEvent(next, 'peace', `${receiver.name} accepted ${sender.name}'s White Peace proposal.`, [sender.id, receiver.id]);
+    return { state: next, message: `Peace signed with ${sender.name}!` };
+  } else if (offer.kind === 'region_exchange' && offer.exchange) {
+    const valid =
+      !sender.atWarWith.includes(receiver.id) &&
+      offer.exchange.giveGold <= sender.treasury &&
+      offer.exchange.receiveGold <= receiver.treasury &&
+      offer.exchange.giveTerritoryIds.every((id) => next.territories[id]?.ownerId === sender.id && id !== sender.capitalId) &&
+      offer.exchange.receiveTerritoryIds.every((id) => next.territories[id]?.ownerId === receiver.id && id !== receiver.capitalId);
+    if (!valid) {
+      return { state: next, message: 'Region exchange terms are no longer valid.' };
+    }
+    next = executeRegionExchange(next, sender.id, receiver.id, offer.exchange);
+    return { state: next, message: `Completed region exchange with ${sender.name}!` };
+  }
+
+  return { state: next, message: `Proposal from ${sender.name} expired.` };
 }
 
 export function proposePeace(
@@ -1106,10 +1481,21 @@ function computeNavalPower(nation: Nation, ships: number): number {
   return ships * mult;
 }
 
+function computeAirPower(nation: Nation, squadrons: number): number {
+  let mult = 1 + (nation.techLevel - 1) * 0.14;
+  if (nation.traits.includes('industrial_engine')) mult += 0.15;
+  return squadrons * mult;
+}
+
 export function resolveTurn(state: GameState): GameState {
   let next = cloneState(state);
   next.lastTurnBattles = [];
   next.lastTurnNavalBattles = [];
+  next.lastTurnAirBattles = [];
+  // Prune stale incoming diplomatic offers older than 4 turns
+  next.incomingOffers = (next.incomingOffers ?? []).filter(
+    (off) => next.turn - off.turn <= 4 && next.nations[off.fromId] && !next.nations[off.fromId].isEliminated
+  );
 
   // 1. AI decisions
   const ai = computeAiDecisions(next);
@@ -1127,6 +1513,30 @@ export function resolveTurn(state: GameState): GameState {
         ships: (cur?.ownerId === n.id ? cur.ships : 0) + sb.count,
         embarkedTroops: cur?.ownerId === n.id ? cur.embarkedTroops : 0,
       };
+    }
+  }
+
+  for (const ab of ai.airbaseBuilds) {
+    const t = next.territories[ab.territoryId];
+    const n = t && t.ownerId ? next.nations[t.ownerId] : null;
+    if (n && t && (t.airbaseLevel ?? 0) < 3 && n.treasury >= ab.cost) {
+      n.treasury -= ab.cost;
+      t.airbaseLevel = (t.airbaseLevel ?? 0) + 1;
+    }
+  }
+
+  for (const ac of ai.aircraftBuilds) {
+    const t = next.territories[ac.territoryId];
+    const n = t && t.ownerId ? next.nations[t.ownerId] : null;
+    if (n && t && (t.airbaseLevel ?? 0) > 0 && n.treasury >= ac.costGold && n.manpower >= ac.costManpower) {
+      const cap = getAirbaseCapacity(t);
+      const room = Math.max(0, cap - (t.aircraft ?? 0));
+      const addCount = Math.min(ac.count, room);
+      if (addCount > 0) {
+        n.treasury -= ac.costGold;
+        n.manpower -= ac.costManpower;
+        t.aircraft = (t.aircraft ?? 0) + addCount;
+      }
     }
   }
 
@@ -1151,6 +1561,10 @@ export function resolveTurn(state: GameState): GameState {
     }
   }
 
+  for (const rev of ai.revokeAccess) {
+    next = revokeMilitaryAccess(next, rev.actorId, rev.targetId);
+  }
+
   for (const w of ai.declareWars) {
     next = declareWar(next, w.attackerId, w.targetId);
   }
@@ -1158,6 +1572,275 @@ export function resolveTurn(state: GameState): GameState {
   for (const p of ai.makePeaces) {
     const res = proposePeace(next, p.nationA, p.nationB, 'white_peace');
     if (res.accepted) next = res.state;
+  }
+
+  // AI diplomatic proposals (AI <-> AI resolved directly, AI -> Player delivered to Diplomatic Inbox)
+  for (const prop of ai.diplomaticProposals) {
+    const sender = next.nations[prop.fromId];
+    const target = next.nations[prop.toId];
+    if (!sender || !target || sender.isEliminated || target.isEliminated) continue;
+
+    if (prop.toId === next.playerNationId) {
+      if (!next.incomingOffers) next.incomingOffers = [];
+      const dup = next.incomingOffers.some((o) => o.fromId === prop.fromId && o.kind === prop.kind);
+      if (!dup && next.incomingOffers.length < 5) {
+        next.incomingOffers.push({
+          id: `off-${next.turn}-${prop.fromId}-${prop.kind}-${Math.random().toString(36).slice(2, 6)}`,
+          fromId: prop.fromId,
+          toId: prop.toId,
+          kind: prop.kind,
+          turn: next.turn,
+          summary: prop.summary,
+          exchange: prop.exchange,
+        });
+        addEvent(
+          next,
+          'alliance',
+          `Diplomatic Dispatch: ${sender.name} sent a ${prop.kind.replace('_', ' ')} proposal (open Inbox).`,
+          [prop.fromId, prop.toId]
+        );
+      }
+      continue;
+    }
+
+    if (prop.kind === 'alliance') {
+      const res = formAlliance(next, prop.fromId, prop.toId);
+      if (res.accepted) next = res.state;
+    } else if (prop.kind === 'military_access') {
+      const res = proposeMilitaryAccess(next, prop.fromId, prop.toId);
+      if (res.accepted) next = res.state;
+    } else if (prop.kind === 'trade_pact') {
+      next = signTradePact(next, prop.fromId, prop.toId);
+    } else if (prop.kind === 'region_exchange' && prop.exchange) {
+      const res = proposeRegionExchange(next, prop.fromId, prop.toId, prop.exchange);
+      if (res.accepted) next = res.state;
+    }
+  }
+
+  // 2-air. Resolve Aviation & Air Missions BEFORE ground combat so CAS boosts ground battles
+  const allAirOrders: PendingAirOrder[] = [...(next.pendingAirOrders ?? []), ...ai.airOrders];
+  next.pendingAirOrders = [];
+
+  // (i) Rebase squadrons
+  for (const ord of allAirOrders) {
+    if (ord.kind !== 'rebase') continue;
+    const fromT = next.territories[ord.fromId];
+    const toT = next.territories[ord.toId];
+    const n = next.nations[ord.nationId];
+    if (!fromT || !toT || !n || fromT.ownerId !== ord.nationId || (toT.airbaseLevel ?? 0) <= 0) continue;
+    if (!isInAirRange(ord.fromId, ord.toId, n)) continue;
+    const room = Math.max(0, getAirbaseCapacity(toT) - (toT.aircraft ?? 0));
+    const move = Math.min(ord.aircraft, fromT.aircraft ?? 0, room);
+    if (move <= 0) continue;
+    fromT.aircraft = (fromT.aircraft ?? 0) - move;
+    toT.aircraft = (toT.aircraft ?? 0) + move;
+  }
+
+  // Track deployed air superiority missions per target province
+  const activeAirSup = new Map<string, { nationId: string; fromId: string; count: number }[]>();
+  const returnAirPool: { fromId: string; nationId: string; count: number }[] = [];
+
+  const withdrawMissionAircraft = (ord: PendingAirOrder): number => {
+    const fromT = next.territories[ord.fromId];
+    if (!fromT || fromT.ownerId !== ord.nationId) return 0;
+    const send = Math.min(ord.aircraft, fromT.aircraft ?? 0);
+    if (send > 0) fromT.aircraft = (fromT.aircraft ?? 0) - send;
+    return send;
+  };
+
+  for (const ord of allAirOrders) {
+    if (ord.kind !== 'air_superiority') continue;
+    const n = next.nations[ord.nationId];
+    if (!n || !isInAirRange(ord.fromId, ord.toId, n)) continue;
+    const send = withdrawMissionAircraft(ord);
+    if (send <= 0) continue;
+    let list = activeAirSup.get(ord.toId);
+    if (!list) {
+      list = [];
+      activeAirSup.set(ord.toId, list);
+    }
+    list.push({ nationId: ord.nationId, fromId: ord.fromId, count: send });
+  }
+
+  // (ii) Dogfights in provinces with competing air superiority wings
+  const airSupController = new Map<string, { nationId: string; count: number }>();
+  for (const [toId, wings] of activeAirSup.entries()) {
+    const byNation = new Map<string, { count: number; sources: { fromId: string; count: number }[] }>();
+    for (const w of wings) {
+      const g = byNation.get(w.nationId) ?? { count: 0, sources: [] };
+      g.count += w.count;
+      g.sources.push({ fromId: w.fromId, count: w.count });
+      byNation.set(w.nationId, g);
+    }
+    const nationsHere = Array.from(byNation.entries());
+    if (nationsHere.length === 1) {
+      const [nid, grp] = nationsHere[0];
+      airSupController.set(toId, { nationId: nid, count: grp.count });
+      for (const s of grp.sources) returnAirPool.push({ fromId: s.fromId, nationId: nid, count: s.count });
+      continue;
+    }
+
+    // Fight dogfight between strongest pair of opposing nations
+    nationsHere.sort((a, b) => b[1].count - a[1].count);
+    const [idA, grpA] = nationsHere[0];
+    const [idB, grpB] = nationsHere[1];
+    const nA = next.nations[idA];
+    const nB = next.nations[idB];
+    if (nA && nB && nA.atWarWith.includes(idB)) {
+      const pA = computeAirPower(nA, grpA.count);
+      const pB = computeAirPower(nB, grpB.count);
+      const aWon = pA >= pB;
+      const ratio = Math.min(pA, pB) / Math.max(1, Math.max(pA, pB));
+      const aSurv = aWon ? Math.max(1, Math.round(grpA.count * (1 - ratio * 0.55))) : Math.max(0, Math.round(grpA.count * 0.35));
+      const bSurv = !aWon ? Math.max(1, Math.round(grpB.count * (1 - ratio * 0.55))) : Math.max(0, Math.round(grpB.count * 0.35));
+
+      airSupController.set(toId, { nationId: aWon ? idA : idB, count: aWon ? aSurv : bSurv });
+      if (grpA.sources[0]) returnAirPool.push({ fromId: grpA.sources[0].fromId, nationId: idA, count: aSurv });
+      if (grpB.sources[0]) returnAirPool.push({ fromId: grpB.sources[0].fromId, nationId: idB, count: bSurv });
+
+      next.lastTurnAirBattles?.push({
+        id: `dog-${toId}-${idA}-${idB}`,
+        fromId: grpA.sources[0]?.fromId ?? toId,
+        toId,
+        kind: 'dogfight',
+        attackerId: idA,
+        defenderId: idB,
+        won: aWon,
+        color: aWon ? nA.color : nB.color,
+      });
+
+      if (nA.isPlayer || nB.isPlayer) {
+        const winN = aWon ? nA : nB;
+        const loseN = aWon ? nB : nA;
+        addEvent(
+          next,
+          'war',
+          `Air Battle over ${WORLD_MAP.byId[toId]?.name ?? toId}: ${winN.name} defeated ${loseN.name}'s interceptors!`,
+          [idA, idB],
+          toId
+        );
+      }
+    } else {
+      for (const [nid, grp] of nationsHere) {
+        for (const s of grp.sources) returnAirPool.push({ fromId: s.fromId, nationId: nid, count: s.count });
+      }
+    }
+  }
+
+  // (iii) CAS & (iv) Strategic Bombing
+  const casBonusMap = new Map<string, number>(); // "nationId::toId" -> bonus fraction (up to +0.4)
+  for (const ord of allAirOrders) {
+    if (ord.kind !== 'cas' && ord.kind !== 'strat_bomb') continue;
+    const attacker = next.nations[ord.nationId];
+    const toT = next.territories[ord.toId];
+    if (!attacker || !toT || !toT.ownerId || !isInAirRange(ord.fromId, ord.toId, attacker)) continue;
+    if (toT.ownerId !== ord.nationId && !attacker.atWarWith.includes(toT.ownerId)) continue;
+
+    let surviving = withdrawMissionAircraft(ord);
+    if (surviving <= 0) continue;
+
+    // Interception check against enemy air superiority over toId
+    const sup = airSupController.get(ord.toId);
+    if (sup && sup.nationId !== ord.nationId && attacker.atWarWith.includes(sup.nationId)) {
+      const loss = Math.min(surviving - 1, Math.max(1, Math.ceil(sup.count * 0.35)));
+      surviving = Math.max(0, surviving - Math.max(0, loss));
+      next.lastTurnAirBattles?.push({
+        id: `int-${ord.fromId}-${ord.toId}-${sup.nationId}`,
+        fromId: ord.fromId,
+        toId: ord.toId,
+        kind: 'dogfight',
+        attackerId: sup.nationId,
+        defenderId: ord.nationId,
+        won: surviving <= 0,
+        color: next.nations[sup.nationId]?.color ?? '#38bdf8',
+      });
+    }
+
+    if (surviving <= 0) continue;
+    const defender = next.nations[toT.ownerId];
+    const tName = WORLD_MAP.byId[ord.toId]?.name ?? ord.toId;
+
+    if (ord.kind === 'cas') {
+      const key = `${ord.nationId}::${ord.toId}`;
+      casBonusMap.set(key, Math.min(0.4, (casBonusMap.get(key) ?? 0) + surviving * 0.08));
+
+      if (toT.ownerId !== ord.nationId) {
+        const strikeKills = Math.min(Math.max(0, toT.troops - 1), Math.round(surviving * 1.4));
+        if (strikeKills > 0) toT.troops -= strikeKills;
+        if (attacker.isPlayer || defender?.isPlayer) {
+          addEvent(
+            next,
+            'war',
+            `Air Strike (CAS) on ${tName}: ${attacker.name} (${surviving} sq) inflicted ${strikeKills} casualties.`,
+            [ord.nationId, toT.ownerId],
+            ord.toId
+          );
+        }
+      }
+      next.lastTurnAirBattles?.push({
+        id: `cas-${ord.fromId}-${ord.toId}-${ord.nationId}`,
+        fromId: ord.fromId,
+        toId: ord.toId,
+        kind: 'cas',
+        attackerId: ord.nationId,
+        defenderId: toT.ownerId,
+        won: true,
+        color: attacker.color,
+      });
+    } else if (ord.kind === 'strat_bomb' && toT.ownerId !== ord.nationId) {
+      let destroyedText = 'infrastructure';
+      if (toT.fortLevel > 0) {
+        toT.fortLevel = Math.max(0, toT.fortLevel - 1);
+        destroyedText = 'fortifications';
+      } else if ((toT.airbaseLevel ?? 0) > 0 && surviving >= 2) {
+        toT.airbaseLevel = Math.max(0, (toT.airbaseLevel ?? 0) - 1);
+        destroyedText = 'airbase';
+      } else if (toT.barracks > 0) {
+        toT.barracks = Math.max(0, toT.barracks - 1);
+        destroyedText = 'barracks';
+      } else if (toT.economy > 1) {
+        toT.economy = Math.max(1, toT.economy - 1);
+        destroyedText = 'economy';
+      }
+      const parkedLoss = Math.min(toT.aircraft ?? 0, Math.ceil(surviving * 0.5));
+      if (parkedLoss > 0) toT.aircraft = (toT.aircraft ?? 0) - parkedLoss;
+
+      if (attacker.isPlayer || defender?.isPlayer) {
+        addEvent(
+          next,
+          'war',
+          `Strategic Bombing of ${tName}: ${attacker.name} damaged ${destroyedText}${parkedLoss > 0 ? ` and destroyed ${parkedLoss} parked squadrons` : ''}!`,
+          [ord.nationId, toT.ownerId],
+          ord.toId
+        );
+      }
+      next.lastTurnAirBattles?.push({
+        id: `bomb-${ord.fromId}-${ord.toId}-${ord.nationId}`,
+        fromId: ord.fromId,
+        toId: ord.toId,
+        kind: 'strat_bomb',
+        attackerId: ord.nationId,
+        defenderId: toT.ownerId,
+        won: true,
+        color: attacker.color,
+      });
+    }
+
+    returnAirPool.push({ fromId: ord.fromId, nationId: ord.nationId, count: surviving });
+  }
+
+  // Return surviving mission squadrons to base airfields
+  for (const ret of returnAirPool) {
+    if (ret.count <= 0) continue;
+    const base = next.territories[ret.fromId];
+    if (base && base.ownerId === ret.nationId && (base.airbaseLevel ?? 0) > 0) {
+      base.aircraft = Math.min(getAirbaseCapacity(base), (base.aircraft ?? 0) + ret.count);
+    } else {
+      const alt = Object.values(next.territories).find(
+        (x) => x.ownerId === ret.nationId && (x.airbaseLevel ?? 0) > 0 && (x.aircraft ?? 0) < getAirbaseCapacity(x)
+      );
+      if (alt) alt.aircraft = Math.min(getAirbaseCapacity(alt), (alt.aircraft ?? 0) + ret.count);
+    }
   }
 
   const allOrders: PendingOrder[] = [...next.pendingOrders, ...ai.orders];
@@ -1352,8 +2035,14 @@ export function resolveTurn(state: GameState): GameState {
 
     if (totalTroopsSent <= 0) continue;
 
+    // Apply CAS air support bonuses to attacker and defender
+    const atkCasBonus = 1 + (casBonusMap.get(`${attackerId}::${toId}`) ?? 0);
+    const defCasBonus = 1 + (casBonusMap.get(`${oldOwnerId}::${toId}`) ?? 0);
+    totalAtkPower *= atkCasBonus;
+
     const initialDefTroops = toT.troops;
-    const defPower = computeDefensePower(defender, initialDefTroops, toT.fortLevel, defender.capitalId === toId, toId);
+    const defPower =
+      computeDefensePower(defender, initialDefTroops, toT.fortLevel, defender.capitalId === toId, toId) * defCasBonus;
     const won = totalAtkPower > defPower;
 
     for (const c of contributors) {
@@ -1375,6 +2064,7 @@ export function resolveTurn(state: GameState): GameState {
     if (won) {
       const ratio = defPower / Math.max(1, totalAtkPower);
       const survivors = Math.max(2, Math.round(totalTroopsSent * (1 - ratio * 0.72)));
+      evacuateCapturedAircraft(next, toId, oldOwnerId, 0.5);
       toT.ownerId = attacker.id;
       toT.troops = survivors;
       toT.fortLevel = Math.max(0, toT.fortLevel - 1);
@@ -1666,6 +2356,7 @@ export function resolveTurn(state: GameState): GameState {
 
     if (won) {
       const ratio = defPower / Math.max(1, atkPower);
+      evacuateCapturedAircraft(next, ord.toId, oldOwnerId, 0.5);
       toT.ownerId = attacker.id;
       toT.troops = Math.max(2, Math.round(sendTroops * (1 - ratio * 0.72)));
       toT.fortLevel = Math.max(0, toT.fortLevel - 1);

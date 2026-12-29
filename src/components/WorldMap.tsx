@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Anchor, Coins, Compass, Crosshair, Globe, Maximize2, Minus, Mountain, Plus, Shield, Swords } from 'lucide-react';
-import type { FlagSpec, GameState, MapDisplaySettings, MapMode, PendingNavalOrder } from '../types/game';
+import type { AirMissionKind, FlagSpec, GameState, MapDisplaySettings, MapMode, PendingAirOrder, PendingNavalOrder } from '../types/game';
 import { MAP_HEIGHT, MAP_WIDTH, WORLD_MAP, getAllNeighbors, getSeaZoneNeighbors, isSeaCrossing } from '../data/worldMap';
 import { SHIP_TRANSPORT_CAPACITY } from '../engine/gameEngine';
-import { TERRAIN_DEFS, hasMilitaryAccess } from '../engine/selectors';
+import { TERRAIN_DEFS, getAirRange, hasMilitaryAccess, isInAirRange } from '../engine/selectors';
 import { customFlagToDataUrl, getNiemelaFlagUrls } from '../services/flagService';
 import { FlagImage } from './FlagImage';
 import { MapSettingsPopover } from './MapSettingsPopover';
@@ -15,6 +15,7 @@ interface WorldMapProps {
   selectedTerritoryId: string | null;
   selectedSeaZoneId: string | null;
   targetingFromId: string | null;
+  airTargeting: { fromId: string; kind: AirMissionKind; aircraft: number } | null;
   attackRatio: number;
   onChangeAttackRatio: (ratio: number) => void;
   focusTrigger: { territoryId: string; nonce: number } | null;
@@ -26,7 +27,9 @@ interface WorldMapProps {
   onSelectSeaZone: (seaZoneId: string | null) => void;
   onProvinceOrder: (fromId: string, toId: string, troops: number, actingNationId?: string) => void;
   onNavalOrder: (order: Omit<PendingNavalOrder, 'id'>) => void;
+  onAirOrder: (order: Omit<PendingAirOrder, 'id'>) => void;
   onCancelTargeting: () => void;
+  onCancelAirTargeting: () => void;
   editorPaintMode?: boolean;
 }
 
@@ -116,6 +119,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
   selectedTerritoryId,
   selectedSeaZoneId,
   targetingFromId,
+  airTargeting,
   attackRatio,
   onChangeAttackRatio,
   focusTrigger,
@@ -127,7 +131,9 @@ export const WorldMap: React.FC<WorldMapProps> = ({
   onSelectSeaZone,
   onProvinceOrder,
   onNavalOrder,
+  onAirOrder,
   onCancelTargeting,
+  onCancelAirTargeting,
   editorPaintMode = false,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -196,8 +202,11 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     hitCanvasRef.current = off;
   }, []);
 
-  // Animate queued arrow dash flow smoothly when pendingOrders or pendingNavalOrders exist
-  const totalPendingArrows = gameState.pendingOrders.length + (gameState.pendingNavalOrders?.length ?? 0);
+  // Animate queued arrow dash flow smoothly when pending orders exist
+  const totalPendingArrows =
+    gameState.pendingOrders.length +
+    (gameState.pendingNavalOrders?.length ?? 0) +
+    (gameState.pendingAirOrders?.length ?? 0);
   useEffect(() => {
     if (totalPendingArrows === 0) return;
     let raf = 0;
@@ -1030,6 +1039,109 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       ctx.fillText(label, fx + fw + 3 * badgeScale, py + pillH / 2);
     }
 
+    // 16. Aviation: Operational Air Range Circle when targeting an air mission
+    if (airTargeting && player) {
+      const originC = WORLD_MAP.byId[airTargeting.fromId]?.centroid;
+      if (originC) {
+        const range = getAirRange(player);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.85)';
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.08)';
+        ctx.lineWidth = 2.0 / s;
+        ctx.setLineDash([7 / s, 5 / s]);
+        ctx.beginPath();
+        ctx.arc(originC[0], originC[1], range, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+    }
+
+    // 17. Last-Turn Air Battle Arcs
+    for (const ab of gameState.lastTurnAirBattles ?? []) {
+      const fromPt = WORLD_MAP.byId[ab.fromId]?.centroid;
+      const toPt = WORLD_MAP.byId[ab.toId]?.centroid;
+      if (!fromPt || !toPt || ab.fromId === ab.toId) continue;
+      if (Math.abs(toPt[0] - fromPt[0]) > MAP_WIDTH * 0.55) continue;
+      const mx = (fromPt[0] + toPt[0]) / 2;
+      const my = (fromPt[1] + toPt[1]) / 2 - 22;
+      ctx.strokeStyle = ab.kind === 'strat_bomb' ? '#fb923c' : ab.won ? '#38bdf8' : '#f87171';
+      ctx.lineWidth = 1.6 / s;
+      ctx.beginPath();
+      ctx.moveTo(fromPt[0], fromPt[1]);
+      ctx.quadraticCurveTo(mx, my, toPt[0], toPt[1]);
+      ctx.stroke();
+    }
+
+    // 18. Pending Air Mission Arcs
+    for (const aord of gameState.pendingAirOrders ?? []) {
+      const fromPt = WORLD_MAP.byId[aord.fromId]?.centroid;
+      const toPt = WORLD_MAP.byId[aord.toId]?.centroid;
+      if (!fromPt || !toPt) continue;
+      if (Math.abs(toPt[0] - fromPt[0]) > MAP_WIDTH * 0.55) continue;
+      const mx = (fromPt[0] + toPt[0]) / 2;
+      const my = (fromPt[1] + toPt[1]) / 2 - 28;
+      const col =
+        aord.kind === 'strat_bomb'
+          ? '#fb923c'
+          : aord.kind === 'cas'
+            ? '#fb7185'
+            : aord.kind === 'air_superiority'
+              ? '#38bdf8'
+              : '#34d399';
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.2 / s;
+      ctx.setLineDash([5 / s, 4 / s]);
+      ctx.lineDashOffset = -dashPhase / s;
+      ctx.beginPath();
+      ctx.moveTo(fromPt[0], fromPt[1]);
+      ctx.quadraticCurveTo(mx, my, toPt[0], toPt[1]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const label = `${aord.kind === 'strat_bomb' ? '💣' : '✈'}${aord.aircraft}`;
+      const pillW = 28 * badgeScale;
+      const pillH = 14 * badgeScale;
+      const px = mx;
+      const py = my + 12;
+      drawRoundedRect(ctx, px - pillW / 2, py - pillH / 2, pillW, pillH, 6 * badgeScale);
+      ctx.fillStyle = '#081726';
+      ctx.fill();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.2 / s;
+      ctx.stroke();
+      ctx.fillStyle = '#fff';
+      ctx.font = `700 ${8.0 * badgeScale}px Inter, system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, px, py);
+    }
+
+    // 19. Stationed Player Aircraft Badges on airbase provinces
+    if (player && displaySettings.mapBadges !== 'selected-only') {
+      for (const t of WORLD_MAP.territories) {
+        const ts = gameState.territories[t.id];
+        if (!ts || ts.ownerId !== player.id || !(ts.aircraft && ts.aircraft > 0)) continue;
+        const [cx, cy] = t.centroid;
+        const bx = cx + 12 * badgeScale;
+        const by = cy - 11 * badgeScale;
+        const bw = 24 * badgeScale;
+        const bh = 11 * badgeScale;
+        drawRoundedRect(ctx, bx - bw / 2, by - bh / 2, bw, bh, 4 * badgeScale);
+        ctx.fillStyle = '#083344';
+        ctx.fill();
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 1.0 / s;
+        ctx.stroke();
+        ctx.fillStyle = '#a5f3fc';
+        ctx.font = `700 ${7.5 * badgeScale}px Inter, system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`✈${ts.aircraft}`, bx, by);
+      }
+    }
+
     ctx.restore();
   }, [
     size,
@@ -1041,6 +1153,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     selectedTerritoryId,
     selectedSeaZoneId,
     targetingFromId,
+    airTargeting,
     hoveredId,
     hoveredSeaZoneId,
     activeSourceId,
@@ -1150,6 +1263,20 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     }
 
     const tid = hit.id;
+    if (!editorPaintMode && airTargeting && player) {
+      if (isInAirRange(airTargeting.fromId, tid, player)) {
+        onAirOrder({
+          nationId: player.id,
+          kind: airTargeting.kind,
+          fromId: airTargeting.fromId,
+          toId: tid,
+          aircraft: airTargeting.aircraft,
+        });
+      }
+      onCancelAirTargeting();
+      return;
+    }
+
     if (!editorPaintMode && targetingFromId && activeNeighbors.has(tid)) {
       dispatchProvinceAttack(targetingFromId, tid);
       onCancelTargeting();
@@ -1275,6 +1402,20 @@ export const WorldMap: React.FC<WorldMapProps> = ({
           <span>
             Click any highlighted province bordering{' '}
             <strong className="text-white">{WORLD_MAP.byId[targetingFromId]?.name}</strong> to attack or march (Esc to cancel)
+          </span>
+        </div>
+      )}
+
+      {/* Air Mission Targeting Banner */}
+      {airTargeting && (
+        <div className="absolute top-20 left-1/2 -translate-x-1/2 z-20 glass-panel px-4 py-2 rounded-full flex items-center gap-2 text-xs text-cyan-100 border-cyan-400/60">
+          <Crosshair className="w-4 h-4 text-cyan-400 animate-pulse" />
+          <span>
+            Click any province inside the cyan circle to launch{' '}
+            <strong className="text-white">
+              {airTargeting.kind.replace('_', ' ').toUpperCase()} ({airTargeting.aircraft} sq)
+            </strong>{' '}
+            from {WORLD_MAP.byId[airTargeting.fromId]?.name} (Esc to cancel)
           </span>
         </div>
       )}
@@ -1432,6 +1573,12 @@ export const WorldMap: React.FC<WorldMapProps> = ({
             <div>Econ: {hoveredState.economy}</div>
             <div>{hoveredOwner ? `Fort: Lv.${hoveredState.fortLevel}` : '0 Troops'}</div>
           </div>
+          {((hoveredState.airbaseLevel ?? 0) > 0 || (hoveredState.aircraft ?? 0) > 0) && (
+            <div className="flex items-center justify-between text-[10px] px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-400/35 text-cyan-200 tabular-nums">
+              <span>Airbase Lv.{hoveredState.airbaseLevel ?? 0}</span>
+              <span>✈ {hoveredState.aircraft ?? 0} sq</span>
+            </div>
+          )}
         </div>
       )}
 
