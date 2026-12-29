@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg
+   xmlns:dc="http://purl.org/dc/elements/1.1/"
+   xmlns:cc="http://creativecommons.org/ns#"
+   xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+   xmlns:svg="http://www.w3.org/2000/svg"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   width="900"
+   height="600"
+   viewBox="0 0 900 600"
+   version="1.1"
+   id="svg34"
+   sodipodi:docname="SOM.svg"
+   inkscape:export-filename="C:\Users\mw\Downloads\Mogadishu area flag according to 1576 Portuguese map.png"
+   inkscape:export-xdpi="96"
+   inkscape:export-ydpi="96"
+   inkscape:version="1.0.2-2 (e86c870879, 2021-01-15)">
+  <metadata
+     id="metadata40">
+    <rdf:RDF>
+      <cc:Work
+         rdf:about="">
+        <dc:format>image/svg+xml</dc:format>
+        <dc:type
+           rdf:resource="http://purl.org/dc/dcmitype/StillImage" />
+        <dc:title>Mogadishu area flag according to 1576 Portuguese map.</dc:title>
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+  <defs
+     id="defs38" />
+  <sodipodi:namedview
+     pagecolor="#ffffff"
+     bordercolor="#666666"
+     borderopacity="1"
+     objecttolerance="10"
+     gridtolerance="10"
+     guidetolerance="10"
+     inkscape:pageopacity="0"
+     inkscape:pageshadow="2"
+     inkscape:window-width="1920"
+     inkscape:window-height="1017"
+     id="namedview36"
+     showgrid="false"
+     inkscape:zoom="0.64934655"
+     inkscape:cx="389.99484"
+     inkscape:cy="229.49426"
+     inkscape:window-x="-8"
+     inkscape:window-y="32"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="layer2" />
+  <title
+     id="title26">Mogadishu area flag according to 1576 Portuguese map.</title>
+  <g
+     inkscape:groupmode="layer"
+     id="layer2"
+     inkscape:label="Layer 2">
+    <rect
+       style="display:inline;fill:#ed2939;fill-opacity:1;stroke-width:4.27478"
+       id="rect865"
+       width="900"
+       height="300"
+       x="0"
+       y="0" />
+    <rect
+       style="display:inline;fill:#457a7c;fill-opacity:1;stroke-width:6.02519"
+       id="rect867"
+       width="900"
+       height="300"
+       x="0"
+       y="300" />
+  </g>
+  <g
+     inkscape:groupmode="layer"
+     id="layer1"
+     inkscape:label="Layer 1"
+     style="display:inline">
+    <path
+       fill="#ffffff"
+       d="M 417.98816,428.69547 C 387.73195,454.08338 349.4976,468 310.00014,468 217.21678,468 142,392.78328 142,300 c 0,-92.78328 75.21678,-168 168.00014,-168 39.49746,0 77.73181,13.91662 107.98802,39.30453 -14.95575,-5.4208 -30.74155,-8.19341 -46.64806,-8.19341 -75.60129,0 -136.88899,61.28764 -136.88899,136.88888 0,75.60124 61.2877,136.88888 136.88899,136.88888 15.90651,0 31.69354,-2.77261 46.64806,-8.19341 z"
+       id="path32"
+       style="stroke-width:1.24444" />
+  </g>
+</svg>
