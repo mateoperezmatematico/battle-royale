@@ -898,6 +898,20 @@ export function declareWar(state: GameState, attackerId: string, targetId: strin
   const a = next.nations[attackerId];
   const b = next.nations[targetId];
 
+  // Sever vassalage if declaring war on own vassal or overlord
+  if (b.overlordId === attackerId) {
+    b.overlordId = null;
+    b.syncColorWithOverlord = false;
+  }
+  if (a.overlordId === targetId) {
+    a.overlordId = null;
+    a.syncColorWithOverlord = false;
+  }
+
+  // Clear any active truce between both nations
+  delete a.truces[targetId];
+  delete b.truces[attackerId];
+
   a.allies = a.allies.filter((id) => id !== targetId);
   b.allies = b.allies.filter((id) => id !== attackerId);
   a.tradePacts = a.tradePacts.filter((id) => id !== targetId);

@@ -58,6 +58,7 @@ import { VassalManagerModal } from './components/VassalManagerModal';
 import { PeaceTreatyModal } from './components/PeaceTreatyModal';
 import { ScenarioEditorBar } from './components/ScenarioEditorBar';
 import { SwitchNationModal } from './components/SwitchNationModal';
+import { DiplomacyWarModal } from './components/DiplomacyWarModal';
 import { SeaZonePanel } from './components/SeaZonePanel';
 import { FlagImage } from './components/FlagImage';
 import { DEFAULT_MAP_DISPLAY_SETTINGS } from './components/MapSettingsPopover';
@@ -146,6 +147,7 @@ export function App() {
   }>({ open: false });
   const [peaceTargetId, setPeaceTargetId] = useState<string | null>(null);
   const [showSwitchNationModal, setShowSwitchNationModal] = useState(false);
+  const [showWarModal, setShowWarModal] = useState(false);
 
   // Map Editor
   const [editorMode, setEditorMode] = useState(false);
@@ -237,12 +239,14 @@ export function App() {
         setPeaceTargetId(null);
         setVassalModalOpts({ open: false });
         setShowSwitchNationModal(false);
+        setShowWarModal(false);
       } else if (
         e.code === 'Space' &&
         !customizingNationId &&
         !peaceTargetId &&
         !vassalModalOpts.open &&
         !showSwitchNationModal &&
+        !showWarModal &&
         !editorMode
       ) {
         e.preventDefault();
@@ -251,7 +255,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gameState, customizingNationId, peaceTargetId, vassalModalOpts.open, showSwitchNationModal, editorMode, handleEndTurn]);
+  }, [gameState, customizingNationId, peaceTargetId, vassalModalOpts.open, showSwitchNationModal, showWarModal, editorMode, handleEndTurn]);
 
   const handleSwitchPlayerNation = useCallback(
     (newNationId: string) => {
@@ -532,6 +536,7 @@ export function App() {
         editorMode={editorMode}
         onOpenCustomizer={() => setCustomizingNationId(player.id)}
         onOpenVassalManager={() => setVassalModalOpts({ open: true, createMode: false, preselectTerritory: null })}
+        onOpenWarModal={() => setShowWarModal(true)}
         onUpgradeTech={() => setGameState((prev) => (prev ? upgradeTech(prev, prev.playerNationId) : prev))}
         onToggleEditorMode={() => {
           if (editorMode) {
@@ -773,6 +778,33 @@ export function App() {
           allowEmptyNations={editorMode}
           onSelectNation={handleSwitchPlayerNation}
           onClose={() => setShowSwitchNationModal(false)}
+        />
+      )}
+
+      {showWarModal && (
+        <DiplomacyWarModal
+          gameState={gameState}
+          onDeclareWar={(targetId) => {
+            const targetName = gameState.nations[targetId]?.name ?? targetId;
+            setGameState((prev) => (prev ? declareWar(prev, prev.playerNationId, targetId) : prev));
+            showToast(`Declared war on ${targetName}!`);
+          }}
+          onOpenPeaceModal={(targetId) => setPeaceTargetId(targetId)}
+          onFocusNation={(nationId) => {
+            const target = gameState.nations[nationId];
+            const owned = getNationTerritories(gameState, nationId);
+            const focusId =
+              target?.capitalId && gameState.territories[target.capitalId]?.ownerId === nationId
+                ? target.capitalId
+                : owned[0]?.id ?? null;
+            if (focusId) {
+              setSelectedSeaZoneId(null);
+              setSelectedTerritoryId(focusId);
+              setFocusTrigger((prev) => ({ territoryId: focusId, nonce: (prev?.nonce ?? 0) + 1 }));
+            }
+            setShowWarModal(false);
+          }}
+          onClose={() => setShowWarModal(false)}
         />
       )}
 

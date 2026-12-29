@@ -8,6 +8,7 @@ import {
   Home,
   Paintbrush,
   Sparkles,
+  Swords,
   Users,
 } from 'lucide-react';
 import type { GameState } from '../types/game';
@@ -19,6 +20,7 @@ interface TopHudProps {
   editorMode: boolean;
   onOpenCustomizer: () => void;
   onOpenVassalManager: () => void;
+  onOpenWarModal: () => void;
   onUpgradeTech: () => void;
   onToggleEditorMode: () => void;
   onOpenSwitchNation: () => void;
@@ -31,6 +33,7 @@ export const TopHud: React.FC<TopHudProps> = ({
   editorMode,
   onOpenCustomizer,
   onOpenVassalManager,
+  onOpenWarModal,
   onUpgradeTech,
   onToggleEditorMode,
   onOpenSwitchNation,
@@ -127,6 +130,16 @@ export const TopHud: React.FC<TopHudProps> = ({
         >
           <Crown className="w-3.5 h-3.5 text-amber-400" />
           <span>Vassals ({vassals.length})</span>
+        </button>
+
+        {/* War Room / Declare War Button */}
+        <button
+          onClick={onOpenWarModal}
+          title="Declare War on Any Country / Manage Wars"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-rose-200 text-xs font-semibold transition"
+        >
+          <Swords className="w-3.5 h-3.5 text-rose-400" />
+          <span>War ({player.atWarWith.length})</span>
         </button>
       </div>
 

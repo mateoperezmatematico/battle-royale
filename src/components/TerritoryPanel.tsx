@@ -795,6 +795,16 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
               </button>
             )}
 
+            {isVassalOfPlayer && (
+              <button
+                onClick={() => onDeclareWar(owner.id)}
+                className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg bg-rose-600/85 hover:bg-rose-500 text-white text-xs font-bold transition"
+              >
+                <Swords className="w-3.5 h-3.5" />
+                Declare War (Sever Vassal)
+              </button>
+            )}
+
             {!isVassalOfPlayer && !isPlayerVassalOfOwner && (
               <div className="space-y-1.5">
                 {isAtWar ? (
