@@ -123,6 +123,7 @@ export const FlagPickerModal: React.FC<FlagPickerModalProps> = ({ initialFlag, o
       emblem: emb,
       emblemColor: pal.emb,
       emblemScale: 1,
+      emblemText: emb === 'text' ? '★' : undefined,
     });
   };
 
@@ -511,7 +512,14 @@ export const FlagPickerModal: React.FC<FlagPickerModalProps> = ({ initialFlag, o
                   {CUSTOM_EMBLEM_OPTIONS.map((opt) => (
                     <button
                       key={opt.id}
-                      onClick={() => setCustomConfig((prev) => ({ ...prev, emblem: opt.id }))}
+                      onClick={() =>
+                        setCustomConfig((prev) => ({
+                          ...prev,
+                          emblem: opt.id,
+                          emblemText:
+                            opt.id === 'text' ? (prev.emblemText?.trim() ? prev.emblemText : '桂') : prev.emblemText,
+                        }))
+                      }
                       className={`px-2.5 py-2 rounded-lg text-xs font-medium border text-left transition ${
                         customConfig.emblem === opt.id
                           ? 'bg-amber-500/20 border-amber-400 text-amber-200'
@@ -522,6 +530,39 @@ export const FlagPickerModal: React.FC<FlagPickerModalProps> = ({ initialFlag, o
                     </button>
                   ))}
                 </div>
+
+                {customConfig.emblem === 'text' && (
+                  <div className="mt-3 glass-subtle rounded-xl p-3 space-y-2 border border-amber-500/30">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-amber-200">Charge Text / Character</label>
+                      <span className="text-[10px] text-slate-400">Up to 8 chars</span>
+                    </div>
+                    <input
+                      type="text"
+                      maxLength={8}
+                      value={customConfig.emblemText ?? ''}
+                      onChange={(e) => setCustomConfig((prev) => ({ ...prev, emblemText: e.target.value }))}
+                      placeholder="e.g. 桂, 晉, 川, 滇, 魯, SPQR"
+                      className="w-full px-3 py-1.5 text-sm rounded-lg bg-slate-950/90 border border-slate-700 text-slate-100 focus:outline-none focus:border-amber-400"
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      {['桂', '晉', '川', '滇', '魯', '漢', 'SPQR', '★'].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setCustomConfig((prev) => ({ ...prev, emblemText: preset }))}
+                          className={`px-2.5 py-1 rounded-md text-xs font-bold border transition ${
+                            (customConfig.emblemText ?? '') === preset
+                              ? 'bg-amber-500/25 border-amber-400 text-amber-100'
+                              : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500 hover:text-white'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>

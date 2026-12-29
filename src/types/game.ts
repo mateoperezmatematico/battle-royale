@@ -11,10 +11,12 @@ export type CustomFlagLayout =
   | 'canton'
   | 'chevron'
   | 'rising-sun'
+  | 'bordered'
   | 'solid';
 
 export type CustomFlagEmblem =
   | 'none'
+  | 'text'
   | 'star'
   | 'stars-arc'
   | 'eagle'
@@ -37,6 +39,7 @@ export interface CustomFlagConfig {
   emblem: CustomFlagEmblem;
   emblemColor: string;
   emblemScale?: number;
+  emblemText?: string;
 }
 
 export type FlagSpec =

@@ -26,7 +26,9 @@ export function makeCustomBanner(
   tertiaryColor: string,
   emblem: CustomFlagEmblem,
   emblemColor: string,
-  name?: string
+  name?: string,
+  emblemText?: string,
+  emblemScale = 1
 ): FlagSpec {
   return {
     kind: 'custom',
@@ -38,7 +40,8 @@ export function makeCustomBanner(
       tertiaryColor,
       emblem,
       emblemColor,
-      emblemScale: 1,
+      emblemScale,
+      emblemText,
     },
   };
 }
@@ -989,7 +992,7 @@ export const KAISERREICH_1936_EXTRA_NATIONS: ScenarioNationTemplate[] = [
   // Reichspakt Vassals & Colonies
   n({ id: 'BEL_KR', name: 'Flanders-Wallonia', iso2s: ['BE'], flag: krFlag('flanders-wallonia.png', 'Kingdom of Flanders-Wallonia'), gov: 'kingdom', color: '#eab308', overlordId: 'GER_KR', tributeRate: 0.25, loyalty: 72, treasury: 280, manpower: 165, tech: 3 }),
   n({ id: 'POL_KR', name: 'Kingdom of Poland', iso2s: ['PL'], flagId: 'PL', gov: 'kingdom', color: '#f43f5e', overlordId: 'GER_KR', tributeRate: 0.25, loyalty: 68, treasury: 260, manpower: 190, tech: 2, troops: 12 }),
-  n({ id: 'BAT_KR', name: 'United Baltic Duchy', iso2s: ['EE', 'LV'], flag: krFlag('united-baltic-duchy.svg', 'United Baltic Duchy'), gov: 'grand_duchy', color: '#64748b', capitalLonLat: [24.1, 56.95], overlordId: 'GER_KR', tributeRate: 0.25, loyalty: 74, treasury: 230, manpower: 145, tech: 2 }),
+  n({ id: 'BAT_KR', name: 'United Baltic Duchy', iso2s: ['EE', 'LV'], flagId: 'united-baltic-duchy', gov: 'grand_duchy', color: '#64748b', capitalLonLat: [24.1, 56.95], overlordId: 'GER_KR', tributeRate: 0.25, loyalty: 74, treasury: 230, manpower: 145, tech: 2 }),
   n({ id: 'LIT_KR', name: 'Kingdom of Lithuania', iso2s: ['LT'], flag: krFlag('kingdom-of-lithuania.svg', 'Kingdom of Lithuania'), gov: 'kingdom', color: '#a16207', overlordId: 'GER_KR', tributeRate: 0.25, loyalty: 70, treasury: 215, manpower: 130, tech: 2 }),
   n({ id: 'WHR_KR', name: 'White Ruthenia', iso2s: ['BY'], flagId: 'BY_1995', gov: 'republic', color: '#475569', overlordId: 'GER_KR', tributeRate: 0.25, loyalty: 72, treasury: 230, manpower: 160, tech: 2 }),
   n({ id: 'UKR_KR', name: 'Ukrainian State', iso2s: ['UA'], flagId: 'UA', gov: 'kingdom', color: '#0284c7', capitalLonLat: [30.5, 50.45], overlordId: 'GER_KR', tributeRate: 0.25, loyalty: 72, treasury: 340, manpower: 250, tech: 2, troops: 12 }),
@@ -1034,7 +1037,7 @@ export const KAISERREICH_1936_EXTRA_NATIONS: ScenarioNationTemplate[] = [
     name: 'Kingdom of Hungary',
     provinceIds: ['RO_R1', 'RO_R2', 'RO_R3', 'RO_R4', 'UA_21'],
     iso2s: ['HU', 'SK'],
-    flag: krFlag('hungary-kr.png', 'Kingdom of Hungary'),
+    flagId: 'kingdom-of-hungary',
     gov: 'kingdom',
     color: '#15803d',
     capitalLonLat: [19.04, 47.5],
@@ -1046,12 +1049,12 @@ export const KAISERREICH_1936_EXTRA_NATIONS: ScenarioNationTemplate[] = [
     tech: 2,
     troops: 12,
   }),
-  n({ id: 'BOH_KR', name: 'Bohemia', iso2s: ['CZ'], flag: krFlag('bohemia-crown.png', 'Bohemian Crown Lands'), gov: 'kingdom', color: '#3b82f6', overlordId: 'AUS_KR', tributeRate: 0.25, loyalty: 76, treasury: 280, manpower: 165, tech: 3, troops: 12 }),
+  n({ id: 'BOH_KR', name: 'Bohemia', iso2s: ['CZ'], flagId: 'kingdom-of-bohemia', gov: 'kingdom', color: '#3b82f6', overlordId: 'AUS_KR', tributeRate: 0.25, loyalty: 76, treasury: 280, manpower: 165, tech: 3, troops: 12 }),
   n({
     id: 'GAL_KR',
     name: 'Galicia-Lodomeria',
     provinceIds: ['PL_MA', 'PL_PK', 'UA_46', 'UA_26', 'UA_61', 'UA_77'],
-    flag: krFlag('galicia-lodomeria.svg', 'Kingdom of Galicia and Lodomeria'),
+    flagId: 'kingdom-of-galicia-and-lodomeria',
     gov: 'kingdom',
     color: '#d97706',
     capitalLonLat: [24.0, 49.84],
@@ -1066,16 +1069,16 @@ export const KAISERREICH_1936_EXTRA_NATIONS: ScenarioNationTemplate[] = [
 
   // Italian States
   n({ id: 'ITA_KR', name: 'Italian Republic', provinceIds: ['IT_LOM', 'IT_VEN', 'IT_TRE', 'IT_FVG'], capitalProvinceId: 'IT_LOM', flagId: 'IT', gov: 'republic', color: '#16a34a', allies: ['AUS_KR'], treasury: 320, manpower: 200, tech: 3, troops: 14 }),
-  n({ id: 'PAP_KR', name: 'Papal States', provinceIds: ['IT_LAZ'], flag: krFlag('papal-states.png', 'Papal States'), gov: 'kingdom', color: '#facc15', overlordId: 'SIC_KR', tributeRate: 0.1, loyalty: 85, treasury: 230, manpower: 120, tech: 2, troops: 14 }),
+  n({ id: 'PAP_KR', name: 'Papal States', provinceIds: ['IT_LAZ'], flagId: 'papal-states_1870', gov: 'kingdom', color: '#facc15', overlordId: 'SIC_KR', tributeRate: 0.1, loyalty: 85, treasury: 230, manpower: 120, tech: 2, troops: 14 }),
   n({ id: 'SIC_KR', name: 'Two Sicilies', iso2s: ['IT'], capitalProvinceId: 'IT_CAM', flagId: 'two-sicilies', gov: 'kingdom', color: '#a855f7', treasury: 310, manpower: 200, tech: 2, troops: 13 }),
   n({ id: 'SRD_KR', name: 'Kingdom of Sardinia', provinceIds: ['IT_SAR'], flagId: 'kingdom-of-sardinia', gov: 'kingdom', color: '#0ea5e9', allies: ['CAN_KR', 'NFA_KR'], treasury: 220, manpower: 125, tech: 2, troops: 16 }),
 
   // Entente Dominions & Allies
-  n({ id: 'WIF_KR', name: 'West Indies Federation', iso2s: ['JM', 'BS', 'TT', 'BZ', 'GY', 'GF', 'FK'], flag: krFlag('west-indies.svg', 'West Indies Federation'), gov: 'federation', color: '#ef4444', overlordId: 'CAN_KR', tributeRate: 0.25, loyalty: 80, treasury: 230, manpower: 130, tech: 2, traits: ['maritime_hegemony'] }),
+  n({ id: 'WIF_KR', name: 'West Indies Federation', iso2s: ['JM', 'BS', 'TT', 'BZ', 'GY', 'GF', 'FK'], flagId: 'west-indies-federation', gov: 'federation', color: '#ef4444', overlordId: 'CAN_KR', tributeRate: 0.25, loyalty: 80, treasury: 230, manpower: 130, tech: 2, traits: ['maritime_hegemony'] }),
   n({ id: 'AST_KR', name: 'Australasia', iso2s: ['AU', 'NZ'], flag: krFlag('australasia.svg', 'Australasian Confederation'), gov: 'federation', color: '#f87171', capitalLonLat: [151.2, -33.8], allies: ['CAN_KR'], treasury: 340, manpower: 195, tech: 3, traits: ['maritime_hegemony'] }),
   n({ id: 'DEH_KR', name: 'Dominion of India', provinceIds: ['IN_JK', 'IN_LA', 'IN_HP', 'IN_PB', 'IN_UT', 'IN_DL', 'IN_RJ', 'IN_UP', 'IN_GJ'], iso2s: ['PK'], capitalProvinceId: 'IN_DL', flagId: 'british-raj', gov: 'kingdom', color: '#dc2626', allies: ['CAN_KR'], treasury: 360, manpower: 270, tech: 2, troops: 13 }),
   n({ id: 'SAF_KR', name: 'South Africa', iso2s: ['ZA', 'LS', 'SZ'], flagId: 'ZA_1994', gov: 'confederation', color: '#fb7185', allies: ['CAN_KR'], treasury: 290, manpower: 175, tech: 2, troops: 12 }),
-  n({ id: 'POR_KR', name: 'Kingdom of Portugal', iso2s: ['PT', 'AO', 'MZ', 'GW', 'TL'], flag: krFlag('kingdom-of-portugal.png', 'Kingdom of Portugal'), gov: 'kingdom', color: '#0d9488', allies: ['CAN_KR'], treasury: 330, manpower: 195, tech: 2 }),
+  n({ id: 'POR_KR', name: 'Kingdom of Portugal', iso2s: ['PT', 'AO', 'MZ', 'GW', 'TL'], flagId: 'PT_1910', gov: 'kingdom', color: '#0d9488', allies: ['CAN_KR'], treasury: 330, manpower: 195, tech: 2 }),
 
   // Rest of Europe & Balkans
   n({ id: 'IRE_KR', name: 'Ireland', iso2s: ['IE'], flagId: 'IE', gov: 'republic', color: '#10b981', treasury: 260, manpower: 135, tech: 2 }),
@@ -1087,7 +1090,7 @@ export const KAISERREICH_1936_EXTRA_NATIONS: ScenarioNationTemplate[] = [
   n({ id: 'NOR_KR', name: 'Kingdom of Norway', iso2s: ['NO'], flagId: 'NO', gov: 'kingdom', color: '#1d4ed8', treasury: 290, manpower: 150, tech: 3 }),
   n({ id: 'SWE_KR', name: 'Kingdom of Sweden', iso2s: ['SE'], flagId: 'SE', gov: 'kingdom', color: '#0ea5e9', treasury: 360, manpower: 185, tech: 3 }),
   n({ id: 'FIN_KR', name: 'Kingdom of Finland', iso2s: ['FI'], flagId: 'FI', gov: 'kingdom', color: '#0369a1', allies: ['GER_KR'], treasury: 310, manpower: 175, tech: 2, traits: ['fortress_mentality'], troops: 14 }),
-  n({ id: 'BUL_KR', name: 'Tsardom of Bulgaria', iso2s: ['BG', 'MK'], flag: krFlag('greater-bulgaria.png', 'Tsardom of Bulgaria'), gov: 'kingdom', color: '#15803d', treasury: 320, manpower: 200, tech: 2, troops: 14 }),
+  n({ id: 'BUL_KR', name: 'Tsardom of Bulgaria', iso2s: ['BG', 'MK'], flagId: 'kingdom-of-bulgaria', gov: 'kingdom', color: '#15803d', treasury: 320, manpower: 200, tech: 2, troops: 14 }),
   n({ id: 'SER_KR', name: 'Kingdom of Serbia', iso2s: ['RS', 'XK'], flagId: 'kingdom-of-serbia', gov: 'kingdom', color: '#7c3aed', allies: ['ROM_KR', 'GRE_KR'], treasury: 280, manpower: 185, tech: 2, troops: 14 }),
   n({ id: 'ROM_KR', name: 'Kingdom of Romania', iso2s: ['RO', 'MD'], flagId: 'kingdom-of-romania', gov: 'kingdom', color: '#eab308', allies: ['SER_KR', 'GRE_KR'], treasury: 330, manpower: 215, tech: 2, troops: 13 }),
   n({ id: 'GRE_KR', name: 'Kingdom of Greece', iso2s: ['GR'], flagId: 'kingdom-of-greece', gov: 'kingdom', color: '#0284c7', allies: ['SER_KR', 'ROM_KR'], treasury: 290, manpower: 180, tech: 2 }),
@@ -1096,14 +1099,14 @@ export const KAISERREICH_1936_EXTRA_NATIONS: ScenarioNationTemplate[] = [
   // Caucasus & Central Asia
   n({ id: 'GEO_KR', name: 'Georgia', iso2s: ['GE'], flagId: 'GE', gov: 'republic', color: '#e11d48', allies: ['GER_KR'], treasury: 225, manpower: 135, tech: 2 }),
   n({ id: 'AZR_KR', name: 'Azerbaijan', iso2s: ['AZ'], flagId: 'AZ', gov: 'republic', color: '#0284c7', allies: ['GER_KR'], treasury: 245, manpower: 145, tech: 2 }),
-  n({ id: 'KHI_KR', name: 'Khanate of Khiva', iso2s: ['TM'], flag: krFlag('khiva.svg', 'Khanate of Khiva'), gov: 'kingdom', color: '#14b8a6', treasury: 215, manpower: 135, tech: 1 }),
-  n({ id: 'BUK_KR', name: 'Emirate of Bukhara', iso2s: ['UZ', 'TJ'], flag: krFlag('bukhara.svg', 'Emirate of Bukhara'), gov: 'kingdom', color: '#0d9488', treasury: 235, manpower: 165, tech: 1 }),
-  n({ id: 'TRK_KR', name: 'Turkestan', iso2s: ['KG'], flag: krFlag('turkestan.svg', 'Turkestan Autonomy'), gov: 'republic', color: '#0ea5e9', treasury: 210, manpower: 135, tech: 1 }),
+  n({ id: 'KHI_KR', name: 'Khanate of Khiva', iso2s: ['TM'], flagId: 'khanate-of-khiva', gov: 'kingdom', color: '#14b8a6', treasury: 215, manpower: 135, tech: 1 }),
+  n({ id: 'BUK_KR', name: 'Emirate of Bukhara', iso2s: ['UZ', 'TJ'], flagId: 'emirate-of-bukhara', gov: 'kingdom', color: '#0d9488', treasury: 235, manpower: 165, tech: 1 }),
+  n({ id: 'TRK_KR', name: 'Turkestan', iso2s: ['KG'], flagId: 'turkestan-autonomy', gov: 'republic', color: '#0ea5e9', treasury: 210, manpower: 135, tech: 1 }),
 
   // Middle East & Africa
   n({ id: 'LBA_KR', name: 'Cyrenaica', iso2s: ['LY'], flagId: 'LY-cyrenaica', gov: 'kingdom', color: '#166534', overlordId: 'OTT_KR', tributeRate: 0.1, loyalty: 66, treasury: 215, manpower: 135, tech: 1 }),
-  n({ id: 'JBS_KR', name: 'Jabal Shammar', provinceIds: ['SA_R2', 'SA_R8'], flag: krFlag('jabal-shammar.svg', 'Emirate of Jabal Shammar'), gov: 'kingdom', color: '#b45309', allies: ['OTT_KR'], treasury: 220, manpower: 135, tech: 1 }),
-  n({ id: 'SAU_KR', name: 'Nejd & Hasa', iso2s: ['SA'], flag: krFlag('nejd-hasa.svg', 'Emirate of Nejd and Hasa'), gov: 'caliphate', color: '#15803d', allies: ['EGY_KR'], treasury: 260, manpower: 170, tech: 1, ai: 'expansionist' }),
+  n({ id: 'JBS_KR', name: 'Jabal Shammar', provinceIds: ['SA_R2', 'SA_R8'], flagId: 'emirate-of-jabal-shammar', gov: 'kingdom', color: '#b45309', allies: ['OTT_KR'], treasury: 220, manpower: 135, tech: 1 }),
+  n({ id: 'SAU_KR', name: 'Nejd & Hasa', iso2s: ['SA'], flagId: 'sultanate-of-nejd', gov: 'caliphate', color: '#15803d', allies: ['EGY_KR'], treasury: 260, manpower: 170, tech: 1, ai: 'expansionist' }),
   n({ id: 'EGY_KR', name: 'Sultanate of Egypt', iso2s: ['EG', 'SD', 'SS'], flagId: 'kingdom-of-egypt', gov: 'kingdom', color: '#d97706', allies: ['SAU_KR'], treasury: 360, manpower: 260, tech: 2, troops: 12 }),
   n({ id: 'PER_KR', name: 'Persia', iso2s: ['IR'], flagId: 'IR_1933', gov: 'empire', color: '#166534', treasury: 310, manpower: 220, tech: 2 }),
   n({ id: 'YEM_KR', name: 'Yemen', iso2s: ['YE'], flagId: 'YE', gov: 'kingdom', color: '#991b1b', treasury: 210, manpower: 135, tech: 1 }),
@@ -1116,16 +1119,16 @@ export const KAISERREICH_1936_EXTRA_NATIONS: ScenarioNationTemplate[] = [
   n({ id: 'FNG_KR', name: 'Fengtian Government', provinceIds: ['CN_HL', 'CN_JL', 'CN_LN'], capitalProvinceId: 'CN_LN', flag: krFlag('fengtian.svg', 'Fengtian Government'), gov: 'republic', color: '#a855f7', allies: ['JAP_KR'], treasury: 340, manpower: 230, tech: 2, troops: 14, ai: 'expansionist' }),
   n({ id: 'LEC_KR', name: 'Legation Cities', provinceIds: ['CN_SH'], flag: krFlag('legation-cities.svg', 'Legation Cities'), gov: 'trade_league', color: '#64748b', treasury: 330, manpower: 110, tech: 3, traits: ['golden_treasury'], troops: 16 }),
   n({ id: 'LEP_KR', name: 'League of Eight Provinces', provinceIds: ['CN_JS', 'CN_ZJ', 'CN_FJ', 'CN_AH', 'CN_JX'], capitalProvinceId: 'CN_JS', flag: krFlag('league-eight-provinces.png', 'League of Eight Provinces'), gov: 'confederation', color: '#eab308', treasury: 340, manpower: 245, tech: 2, troops: 12 }),
-  n({ id: 'SQI_KR', name: 'Shandong Clique', provinceIds: ['CN_SD'], flag: krFlag('shandong.svg', 'Shandong Clique'), gov: 'republic', color: '#f59e0b', treasury: 230, manpower: 150, tech: 1, troops: 14 }),
-  n({ id: 'SHX_KR', name: 'Shanxi Clique', provinceIds: ['CN_SX'], flag: krFlag('shanxi.svg', 'Shanxi Clique'), gov: 'republic', color: '#0284c7', treasury: 225, manpower: 145, tech: 1, troops: 14 }),
+  n({ id: 'SQI_KR', name: 'Shandong Clique', provinceIds: ['CN_SD'], flag: makeCustomBanner('bordered', '#f89938', '#020100', '#020100', 'text', '#020100', 'Shandong Clique', '魯', 1.0), gov: 'republic', color: '#f59e0b', treasury: 230, manpower: 150, tech: 1, troops: 14 }),
+  n({ id: 'SHX_KR', name: 'Shanxi Clique', provinceIds: ['CN_SX'], flag: makeCustomBanner('solid', '#ddb722', '#ddb722', '#ddb722', 'text', '#020200', 'Shanxi Clique', '晉', 1.08), gov: 'republic', color: '#0284c7', treasury: 225, manpower: 145, tech: 1, troops: 14 }),
   n({ id: 'XSM_KR', name: 'Ma Clique', provinceIds: ['CN_GS', 'CN_QH', 'CN_NX'], flag: krFlag('ma-clique.svg', 'Ma Clique'), gov: 'confederation', color: '#0891b2', treasury: 245, manpower: 175, tech: 1, troops: 12 }),
   n({ id: 'SIK_KR', name: 'Xinjiang Clique', provinceIds: ['CN_XJ'], flag: krFlag('xinjiang.svg', 'Xinjiang Clique'), gov: 'republic', color: '#65a30d', treasury: 215, manpower: 140, tech: 1 }),
-  n({ id: 'TIB_KR', name: 'Tibet', provinceIds: ['CN_XZ'], flag: krFlag('tibet.png', 'Tibet'), gov: 'kingdom', color: '#d97706', treasury: 205, manpower: 130, tech: 1, traits: ['fortress_mentality'] }),
+  n({ id: 'TIB_KR', name: 'Tibet', provinceIds: ['CN_XZ'], flagId: 'tibet', gov: 'kingdom', color: '#d97706', treasury: 205, manpower: 130, tech: 1, traits: ['fortress_mentality'] }),
   n({ id: 'MON_KR', name: 'Mongolia', provinceIds: ['CN_NM'], iso2s: ['MN'], flagId: 'bogd-khanate-mongolia', gov: 'kingdom', color: '#b91c1c', treasury: 240, manpower: 165, tech: 1, ai: 'expansionist' }),
-  n({ id: 'SZC_KR', name: 'Sichuan Clique', provinceIds: ['CN_SC', 'CN_CQ'], flag: krFlag('sichuan.svg', 'Sichuan Clique'), gov: 'republic', color: '#14b8a6', treasury: 265, manpower: 195, tech: 1, troops: 12 }),
-  n({ id: 'HNN_KR', name: 'Hunan Clique', provinceIds: ['CN_HN'], flag: krFlag('hunan.svg', 'Hunan Clique'), gov: 'republic', color: '#fb7185', treasury: 225, manpower: 150, tech: 1, troops: 13 }),
-  n({ id: 'YUN_KR', name: 'Yunnan Clique', provinceIds: ['CN_YN', 'CN_GZ'], flag: krFlag('yunnan.svg', 'Yunnan Clique'), gov: 'republic', color: '#9333ea', treasury: 255, manpower: 185, tech: 1, troops: 12 }),
-  n({ id: 'GXC_KR', name: 'Liangguang Clique', provinceIds: ['CN_GX', 'CN_GD', 'CN_HI'], flag: krFlag('liangguang.svg', 'Liangguang Clique'), gov: 'republic', color: '#2563eb', treasury: 295, manpower: 215, tech: 2, troops: 13 }),
+  n({ id: 'SZC_KR', name: 'Sichuan Clique', provinceIds: ['CN_SC', 'CN_CQ'], flag: makeCustomBanner('solid', '#fdfdfc', '#fdfdfc', '#fdfdfc', 'text', '#bb9a47', 'Sichuan Clique', '川', 1.08), gov: 'republic', color: '#14b8a6', treasury: 265, manpower: 195, tech: 1, troops: 12 }),
+  n({ id: 'HNN_KR', name: 'Hunan Clique', provinceIds: ['CN_HN'], flag: makeCustomBanner('vertical-tricolor', '#e00025', '#e67114', '#e00025', 'none', '#ffffff', 'Hunan Clique'), gov: 'republic', color: '#fb7185', treasury: 225, manpower: 150, tech: 1, troops: 13 }),
+  n({ id: 'YUN_KR', name: 'Yunnan Clique', provinceIds: ['CN_YN', 'CN_GZ'], flag: makeCustomBanner('bordered', '#a38b5c', '#e2a023', '#e2a023', 'text', '#020201', 'Yunnan Clique', '滇', 1.0), gov: 'republic', color: '#9333ea', treasury: 255, manpower: 185, tech: 1, troops: 12 }),
+  n({ id: 'GXC_KR', name: 'Liangguang Clique', provinceIds: ['CN_GX', 'CN_GD', 'CN_HI'], flag: makeCustomBanner('solid', '#818e9d', '#818e9d', '#818e9d', 'text', '#000000', 'Liangguang Clique', '桂', 1.08), gov: 'republic', color: '#2563eb', treasury: 295, manpower: 215, tech: 2, troops: 13 }),
   n({ id: 'HND_KR', name: 'Bharatiya Commune', provinceIds: ['IN_WB', 'IN_BR', 'IN_JH', 'IN_OR', 'IN_CT', 'IN_AS', 'IN_AR', 'IN_ML', 'IN_NE'], iso2s: ['BD'], capitalProvinceId: 'IN_WB', flag: krFlag('bharatiya-commune.svg', 'Bharatiya Commune'), gov: 'peoples_republic', color: '#f97316', treasury: 360, manpower: 295, tech: 2, troops: 13 }),
   n({ id: 'PRF_KR', name: 'Princely Federation', iso2s: ['IN'], capitalProvinceId: 'IN_TG', flag: krFlag('princely-federation.svg', 'Princely Federation'), gov: 'confederation', color: '#059669', treasury: 360, manpower: 285, tech: 2, troops: 13 }),
   n({ id: 'BRM_KR', name: 'Burma', iso2s: ['MM'], flag: krFlag('burma-kr.png', 'Burma'), gov: 'kingdom', color: '#ca8a04', treasury: 245, manpower: 185, tech: 1 }),

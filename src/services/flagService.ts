@@ -153,11 +153,13 @@ export const CUSTOM_LAYOUT_OPTIONS: { id: CustomFlagLayout; label: string }[] = 
   { id: 'canton', label: 'Canton & Field' },
   { id: 'chevron', label: 'Hoist Chevron' },
   { id: 'rising-sun', label: 'Imperial Sunburst' },
+  { id: 'bordered', label: 'Bordered Field' },
   { id: 'solid', label: 'Solid Banner' },
 ];
 
 export const CUSTOM_EMBLEM_OPTIONS: { id: CustomFlagEmblem; label: string }[] = [
   { id: 'none', label: 'No Emblem' },
+  { id: 'text', label: 'Custom Text' },
   { id: 'eagle', label: 'Imperial Eagle' },
   { id: 'crown', label: 'Royal Crown' },
   { id: 'star', label: 'Sovereign Star' },
@@ -183,11 +185,34 @@ export const DEFAULT_CUSTOM_FLAG: CustomFlagConfig = {
   emblemScale: 1,
 };
 
-function renderEmblemSvg(emblem: CustomFlagEmblem, color: string, cx: number, cy: number, scale: number): string {
+function escapeXmlText(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderEmblemSvg(
+  emblem: CustomFlagEmblem,
+  color: string,
+  cx: number,
+  cy: number,
+  scale: number,
+  emblemText?: string
+): string {
   if (emblem === 'none') return '';
   const t = `translate(${cx},${cy}) scale(${scale})`;
 
   switch (emblem) {
+    case 'text': {
+      const txt = (emblemText ?? '★').trim().slice(0, 8) || '★';
+      const escaped = escapeXmlText(txt);
+      const len = Array.from(txt).length;
+      const fontSize = len <= 1 ? 108 : len === 2 ? 76 : len === 3 ? 56 : 40;
+      return `<g transform="${t}"><text x="0" y="0" text-anchor="middle" dominant-baseline="central" fill="${color}" font-family="'Noto Serif SC', 'Songti SC', 'SimSun', Georgia, serif" font-weight="900" font-size="${fontSize}">${escaped}</text></g>`;
+    }
     case 'star':
       return `<g transform="${t}" fill="${color}"><polygon points="0,-32 8.5,-10 31,-10 13,4 19,27 0,14 -19,27 -13,4 -31,-10 -8.5,-10"/></g>`;
     case 'stars-arc': {
@@ -302,6 +327,9 @@ export function renderCustomFlagSvg(config: CustomFlagConfig): string {
     case 'solid':
       body = `<rect width="${W}" height="${H}" fill="${c1}"/>`;
       break;
+    case 'bordered':
+      body = `<rect width="${W}" height="${H}" fill="${c2}"/><rect x="12" y="12" width="${W - 24}" height="${H - 24}" fill="${c1}"/>`;
+      break;
     case 'horizontal-bicolor':
       body = `<rect width="${W}" height="${H / 2}" fill="${c1}"/><rect y="${H / 2}" width="${W}" height="${H / 2}" fill="${c2}"/>`;
       break;
@@ -371,7 +399,7 @@ export function renderCustomFlagSvg(config: CustomFlagConfig): string {
     }
   }
 
-  const emb = renderEmblemSvg(emblem, emblemColor, emblemCx, emblemCy, emblemScale);
+  const emb = renderEmblemSvg(emblem, emblemColor, emblemCx, emblemCy, emblemScale, config.emblemText);
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${body}${emb}</svg>`;
 }
 
