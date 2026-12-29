@@ -121,20 +121,22 @@ export function getNationTotalTroops(state: GameState, nationId: string): number
   let sum = 0;
   for (const t of Object.values(state.territories)) {
     if (t.ownerId === nationId) sum += t.troops;
+    const stationed = t.stationedArmies?.[nationId];
+    if (stationed) sum += stationed;
   }
   return sum;
 }
 
 export function getFleetInSeaZone(state: GameState, seaZoneId: string, nationId: string): NavalStack {
-  const stack = (state.seaZones ?? {})[seaZoneId]?.[nationId];
-  return stack ? { ships: stack.ships, embarkedTroops: stack.embarkedTroops } : { ships: 0, embarkedTroops: 0 };
+  const stack = (state.seaZones ?? {})[seaZoneId];
+  if (!stack || stack.ownerId !== nationId) return { ships: 0, embarkedTroops: 0 };
+  return { ships: stack.ships, embarkedTroops: stack.embarkedTroops };
 }
 
 export function getNationTotalShips(state: GameState, nationId: string): number {
   let sum = 0;
   for (const zone of Object.values(state.seaZones ?? {})) {
-    const stack = zone[nationId];
-    if (stack) sum += stack.ships;
+    if (zone && zone.ownerId === nationId) sum += zone.ships;
   }
   return sum;
 }
@@ -142,10 +144,18 @@ export function getNationTotalShips(state: GameState, nationId: string): number 
 export function getNationEmbarkedTroops(state: GameState, nationId: string): number {
   let sum = 0;
   for (const zone of Object.values(state.seaZones ?? {})) {
-    const stack = zone[nationId];
-    if (stack) sum += stack.embarkedTroops;
+    if (zone && zone.ownerId === nationId) sum += zone.embarkedTroops;
   }
   return sum;
+}
+
+export function hasMilitaryAccess(state: GameState, nationA: string, nationB: string): boolean {
+  if (nationA === nationB) return true;
+  const a = state.nations[nationA];
+  const b = state.nations[nationB];
+  if (!a || !b || a.isEliminated || b.isEliminated) return false;
+  if (a.overlordId === nationB || b.overlordId === nationA) return true;
+  return (a.militaryAccess ?? []).includes(nationB) && (b.militaryAccess ?? []).includes(nationA);
 }
 
 export function getShipBuildCost(nation: Nation, count: number): { gold: number; manpower: number } {
@@ -215,6 +225,10 @@ export function getNationEconomy(
     baseTax += t.economy * 2.6;
     baseManpower += (stat?.baseManpower ?? 3) * 1.4 + t.barracks * 7;
     totalTroops += t.troops;
+  }
+  for (const t of Object.values(state.territories)) {
+    const stationed = t.stationedArmies?.[nationId];
+    if (stationed) totalTroops += stationed;
   }
 
   let incomeMult = 1 + gov.incomeMod + (nation.techLevel - 1) * 0.08 + (nation.stability - 70) * 0.002;
@@ -308,6 +322,77 @@ export function getVassalizationAcceptance(state: GameState, overlordId: string,
       ? 'Need greater military superiority or stronger relations.'
       : 'Target resists subjugation (improve relations or weaken them first).';
 
+  return { score, accepted, reason };
+}
+
+export function getMilitaryAccessAcceptance(state: GameState, actorId: string, targetId: string): {
+  score: number;
+  accepted: boolean;
+  reason: string;
+} {
+  const actor = state.nations[actorId];
+  const target = state.nations[targetId];
+  if (!actor || !target || actor.isEliminated || target.isEliminated || actorId === targetId) {
+    return { score: 0, accepted: false, reason: 'Invalid nations.' };
+  }
+  if (actor.atWarWith.includes(targetId)) {
+    return { score: -100, accepted: false, reason: 'Cannot sign an Army Pass Pact while at war.' };
+  }
+  if (hasMilitaryAccess(state, actorId, targetId)) {
+    return { score: 100, accepted: true, reason: 'Army Pass Pact is already active.' };
+  }
+  const rel = target.relations[actorId] ?? 0;
+  let score = rel + 10;
+  if (actor.allies.includes(targetId)) score += 60;
+  if (actor.tradePacts.includes(targetId)) score += 18;
+  if (actor.traits.includes('diplomatic_corps')) score += 15;
+  if (target.aiPersonality === 'mercantile') score += 10;
+  if (target.aiPersonality === 'defensive') score -= 12;
+  const accepted = score >= 15;
+  const reason = accepted
+    ? `${target.name} grants mutual military access!`
+    : 'Relations too low (need Alliance, Trade Pact, or higher relations).';
+  return { score: Math.round(score), accepted, reason };
+}
+
+export function getBecomeVassalAcceptance(state: GameState, actorId: string, targetId: string): {
+  score: number;
+  accepted: boolean;
+  reason: string;
+} {
+  const actor = state.nations[actorId];
+  const target = state.nations[targetId];
+  if (!actor || !target || actor.isEliminated || target.isEliminated || actorId === targetId) {
+    return { score: 0, accepted: false, reason: 'Invalid nation.' };
+  }
+  if (actor.overlordId) {
+    return { score: -100, accepted: false, reason: 'You are already a vassal.' };
+  }
+  if (target.overlordId) {
+    return { score: -100, accepted: false, reason: 'Target is itself a vassal state.' };
+  }
+  const ourTerr = getNationTerritories(state, actorId).length;
+  const theirTerr = getNationTerritories(state, targetId).length;
+  const ourTroops = Math.max(1, getNationTotalTroops(state, actorId));
+  const theirTroops = Math.max(1, getNationTotalTroops(state, targetId));
+  const rel = target.relations[actorId] ?? 0;
+  const adjacent = getBordersBetween(state, actorId, targetId);
+
+  let score = 25;
+  score += Math.round(rel * 0.4);
+  if (adjacent) score += 20;
+  if (actor.allies.includes(targetId)) score += 15;
+  if (theirTroops > ourTroops) score += Math.min(35, Math.round((theirTroops / ourTroops - 1) * 18));
+  if (theirTerr > ourTerr) score += Math.min(20, (theirTerr - ourTerr) * 2);
+  if (target.traits.includes('master_of_puppets')) score += 20;
+  if (actor.atWarWith.includes(targetId)) score += 10;
+  if (target.aiPersonality === 'expansionist') score += 15;
+  if (target.aiPersonality === 'defensive') score -= 12;
+
+  const accepted = score >= 40;
+  const reason = accepted
+    ? `${target.name} agrees to accept you as their vassal state.`
+    : `${target.name} declines to become your overlord (improve relations or seek a stronger realm).`;
   return { score, accepted, reason };
 }
 

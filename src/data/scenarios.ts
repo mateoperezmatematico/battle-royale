@@ -3,9 +3,9 @@ import type {
   GameState,
   Nation,
   NationCustomizationPatch,
-  NavalStack,
   ScenarioDef,
   ScenarioNationTemplate,
+  SeaZoneState,
   TerritoryState,
   TerritoryStatic,
 } from '../types/game';
@@ -18,6 +18,7 @@ import {
   MODERN_EXTRA_NATIONS,
   NAPOLEON_EXTRA_NATIONS,
   WW1_EXTRA_NATIONS,
+  WW2_1939_EXTRA_NATIONS,
 } from './scenarioRosters';
 
 const EAST_GERMANY_IDS = new Set(['DE_BB', 'DE_SN', 'DE_MV', 'DE_TH', 'DE_ST']);
@@ -212,6 +213,354 @@ export const SCENARIOS: ScenarioDef[] = [
         aiPersonality: 'expansionist',
       },
       ...MODERN_EXTRA_NATIONS,
+    ],
+  },
+
+  {
+    id: 'ww2-1939',
+    title: 'World War II (Oct 1939)',
+    era: '1939 — Partitioned Poland',
+    startYear: 1939,
+    monthsPerTurn: 1,
+    subtitle: 'After the partition of Poland: Axis, Allies, Soviet Union & Sino-Japanese War',
+    description:
+      'Set in October 1939 immediately after the partition of Poland. The German Reich holds western Poland, Austria, Bohemia & Slovakia; the Soviet Union holds eastern Poland; Britain, France & the Dominions are at war with Germany; and Japan fights China alongside Manchukuo.',
+    featuredNationIds: ['GER_39', 'GBR_39', 'FRA_39', 'USSR_39', 'ITA_39', 'JPN_39', 'ROC_39', 'USA_39', 'DOM_CA_39', 'RAJ_39'],
+    nations: [
+      {
+        id: 'GER_39',
+        name: 'German Reich',
+        color: '#334155',
+        flag: { kind: 'niemela', id: 'DE_1935', name: 'German Reich (1933–1935)' },
+        government: 'empire',
+        motto: 'Blitzkrieg Doctrine',
+        traits: ['iron_discipline', 'blitz_logistics'],
+        capitalLonLat: [13.4, 52.5],
+        provinceIds: [
+          'PL_LB', 'PL_ZP', 'PL_DS', 'PL_WP', 'PL_OP', 'PL_PM', 'PL_KP',
+          'PL_SL', 'PL_LD', 'PL_MA', 'PL_SK', 'PL_WN', 'PL_MZ',
+        ],
+        territoryIso2s: ['DE', 'AT', 'CZ'],
+        startingTreasury: 780,
+        startingManpower: 460,
+        startingTech: 3,
+        troopsPerTerritory: 15,
+        economyBoost: 1,
+        atWarWith: ['GBR_39', 'FRA_39'],
+        aiPersonality: 'expansionist',
+      },
+      {
+        id: 'SLK_39',
+        name: 'Slovak Republic',
+        color: '#64748b',
+        flag: { kind: 'niemela', id: 'SK', name: 'Slovakia' },
+        government: 'republic',
+        motto: 'Client State of the Reich',
+        capitalLonLat: [17.1, 48.15],
+        territoryIso2s: ['SK'],
+        startingTreasury: 200,
+        startingManpower: 120,
+        startingTech: 2,
+        troopsPerTerritory: 12,
+        overlordId: 'GER_39',
+        tributeRate: 0.25,
+        loyalty: 82,
+        vassalStance: 'supportive',
+        aiPersonality: 'defensive',
+      },
+      {
+        id: 'USSR_39',
+        name: 'Soviet Union',
+        color: '#b91c1c',
+        flag: { kind: 'niemela', id: 'SUHH_1991', name: 'Soviet Union' },
+        government: 'peoples_republic',
+        motto: 'Workers of the World, Unite!',
+        traits: ['industrial_engine', 'fortress_mentality'],
+        capitalLonLat: [37.6, 55.75],
+        provinceIds: ['PL_PD', 'PL_LU', 'PL_PK'],
+        territoryIso2s: ['RU', 'UA', 'BY', 'MD', 'GE', 'AM', 'AZ', 'KZ', 'UZ', 'TM', 'KG', 'TJ'],
+        startingTreasury: 720,
+        startingManpower: 560,
+        startingTech: 3,
+        troopsPerTerritory: 12,
+        aiPersonality: 'expansionist',
+      },
+      {
+        id: 'MNG_39',
+        name: 'Mongolian People’s Rep.',
+        color: '#dc2626',
+        flag: { kind: 'niemela', id: 'MN_1940', name: 'Mongolia (1924–1940)' },
+        government: 'peoples_republic',
+        motto: 'Steppe Ally of Moscow',
+        capitalLonLat: [106.9, 47.9],
+        territoryIso2s: ['MN'],
+        startingTreasury: 210,
+        startingManpower: 135,
+        startingTech: 2,
+        troopsPerTerritory: 10,
+        overlordId: 'USSR_39',
+        tributeRate: 0.1,
+        loyalty: 88,
+        vassalStance: 'supportive',
+        aiPersonality: 'defensive',
+      },
+      {
+        id: 'GBR_39',
+        name: 'British Empire',
+        color: '#dc2626',
+        flag: { kind: 'niemela', id: 'GB', name: 'United Kingdom' },
+        government: 'kingdom',
+        motto: 'Dieu et mon droit',
+        traits: ['maritime_hegemony', 'master_of_puppets'],
+        capitalLonLat: [-0.12, 51.5],
+        territoryIso2s: [
+          'GB', 'CY', 'PS', 'JO', 'KW', 'QA', 'AE',
+          'NG', 'GH', 'SL', 'GM', 'KE', 'UG', 'TZ', 'ZM', 'ZW', 'MW', 'BW', 'SD', 'SS', 'LS', 'SZ',
+          'LK', 'MM', 'MY', 'BN', 'PG', 'FJ', 'SB',
+          'GY', 'JM', 'BS', 'BZ', 'TT', 'FK',
+        ],
+        startingTreasury: 800,
+        startingManpower: 380,
+        startingTech: 3,
+        troopsPerTerritory: 12,
+        economyBoost: 1,
+        allies: ['FRA_39'],
+        atWarWith: ['GER_39'],
+        aiPersonality: 'mercantile',
+      },
+      {
+        id: 'DOM_CA_39',
+        name: 'Dominion of Canada',
+        color: '#ef4444',
+        flag: { kind: 'niemela', id: 'CA_1957', name: 'Canada (1921–1957)' },
+        government: 'federation',
+        motto: 'A Mari Usque ad Mare',
+        traits: ['industrial_engine'],
+        capitalLonLat: [-79.4, 43.7],
+        territoryIso2s: ['CA'],
+        startingTreasury: 340,
+        startingManpower: 210,
+        startingTech: 3,
+        troopsPerTerritory: 11,
+        overlordId: 'GBR_39',
+        tributeRate: 0.25,
+        loyalty: 86,
+        vassalStance: 'supportive',
+        aiPersonality: 'balanced',
+      },
+      {
+        id: 'DOM_AU_39',
+        name: 'Australia',
+        color: '#f87171',
+        flag: { kind: 'niemela', id: 'AU_1908', name: 'Australia' },
+        government: 'federation',
+        motto: 'Advance Australia',
+        traits: ['maritime_hegemony'],
+        capitalLonLat: [151.2, -33.8],
+        territoryIso2s: ['AU'],
+        startingTreasury: 300,
+        startingManpower: 180,
+        startingTech: 3,
+        troopsPerTerritory: 11,
+        overlordId: 'GBR_39',
+        tributeRate: 0.25,
+        loyalty: 86,
+        vassalStance: 'supportive',
+        aiPersonality: 'balanced',
+      },
+      {
+        id: 'DOM_NZ_39',
+        name: 'New Zealand',
+        color: '#0d9488',
+        flag: { kind: 'niemela', id: 'NZ', name: 'New Zealand' },
+        government: 'kingdom',
+        motto: 'Onward',
+        traits: ['maritime_hegemony'],
+        capitalLonLat: [174.8, -41.3],
+        territoryIso2s: ['NZ'],
+        startingTreasury: 240,
+        startingManpower: 120,
+        startingTech: 3,
+        troopsPerTerritory: 12,
+        overlordId: 'GBR_39',
+        tributeRate: 0.25,
+        loyalty: 88,
+        vassalStance: 'supportive',
+        aiPersonality: 'balanced',
+      },
+      {
+        id: 'ZAF_39',
+        name: 'Union of South Africa',
+        color: '#fb7185',
+        flag: { kind: 'niemela', id: 'ZA_1994', name: 'South Africa (1928–1994)' },
+        government: 'confederation',
+        motto: 'Ex Unitate Vires',
+        traits: ['iron_discipline'],
+        capitalLonLat: [28.0, -26.2],
+        territoryIso2s: ['ZA', 'NA'],
+        startingTreasury: 270,
+        startingManpower: 170,
+        startingTech: 2,
+        troopsPerTerritory: 12,
+        overlordId: 'GBR_39',
+        tributeRate: 0.25,
+        loyalty: 78,
+        vassalStance: 'supportive',
+        aiPersonality: 'balanced',
+      },
+      {
+        id: 'RAJ_39',
+        name: 'British Raj',
+        color: '#ea580c',
+        flag: { kind: 'niemela', id: 'british-east-india_1858', name: 'British India' },
+        government: 'grand_duchy',
+        motto: 'Heaven’s Light Our Guide',
+        traits: ['blitz_logistics'],
+        capitalLonLat: [77.2, 28.6],
+        territoryIso2s: ['IN', 'PK', 'BD'],
+        startingTreasury: 390,
+        startingManpower: 350,
+        startingTech: 2,
+        troopsPerTerritory: 11,
+        overlordId: 'GBR_39',
+        tributeRate: 0.25,
+        loyalty: 72,
+        vassalStance: 'supportive',
+        aiPersonality: 'defensive',
+      },
+      {
+        id: 'EGY_39',
+        name: 'Kingdom of Egypt',
+        color: '#c2410c',
+        flag: { kind: 'niemela', id: 'kingdom-of-egypt', name: 'Kingdom of Egypt' },
+        government: 'kingdom',
+        motto: 'Nile Protectorate',
+        traits: ['golden_treasury'],
+        capitalLonLat: [31.2, 30.0],
+        territoryIso2s: ['EG'],
+        startingTreasury: 230,
+        startingManpower: 150,
+        startingTech: 2,
+        troopsPerTerritory: 12,
+        overlordId: 'GBR_39',
+        tributeRate: 0.25,
+        loyalty: 70,
+        vassalStance: 'defensive',
+        aiPersonality: 'defensive',
+      },
+      {
+        id: 'FRA_39',
+        name: 'French Third Republic',
+        color: '#2563eb',
+        flag: { kind: 'niemela', id: 'FR', name: 'France' },
+        government: 'republic',
+        motto: 'Liberté, Égalité, Fraternité',
+        traits: ['fortress_mentality', 'diplomatic_corps'],
+        capitalLonLat: [2.35, 48.85],
+        territoryIso2s: [
+          'FR', 'DZ', 'MA', 'TN', 'MR', 'ML', 'SN', 'GN', 'CI', 'BF', 'NE', 'TG', 'BJ',
+          'TD', 'CM', 'CF', 'CG', 'GA', 'MG', 'DJ', 'SY', 'LB', 'VN', 'KH', 'LA', 'GF', 'NC', 'VU',
+        ],
+        startingTreasury: 640,
+        startingManpower: 370,
+        startingTech: 3,
+        troopsPerTerritory: 12,
+        allies: ['GBR_39'],
+        atWarWith: ['GER_39'],
+        aiPersonality: 'defensive',
+      },
+      {
+        id: 'ITA_39',
+        name: 'Kingdom of Italy',
+        color: '#16a34a',
+        flag: { kind: 'niemela', id: 'IT_1946', name: 'Italy (1861–1946)' },
+        government: 'empire',
+        motto: 'Mare Nostrum',
+        traits: ['maritime_hegemony', 'iron_discipline'],
+        capitalLonLat: [12.5, 41.9],
+        territoryIso2s: ['IT', 'AL', 'LY', 'ET', 'ER', 'SO'],
+        startingTreasury: 500,
+        startingManpower: 310,
+        startingTech: 3,
+        troopsPerTerritory: 12,
+        allies: ['GER_39'],
+        aiPersonality: 'expansionist',
+      },
+      {
+        id: 'JPN_39',
+        name: 'Empire of Japan',
+        color: '#be123c',
+        flag: { kind: 'niemela', id: 'empire-of-japan', name: 'Empire of Japan' },
+        government: 'shogunate',
+        motto: 'Hakko Ichiu',
+        traits: ['maritime_hegemony', 'iron_discipline'],
+        capitalLonLat: [139.7, 35.7],
+        provinceIds: [
+          'CN_BJ', 'CN_HE', 'CN_SD', 'CN_SH', 'CN_JS',
+          'CN_ZJ', 'CN_GD', 'CN_HI', 'CN_SX', 'CN_AH',
+        ],
+        territoryIso2s: ['JP', 'KR', 'KP', 'TW'],
+        startingTreasury: 600,
+        startingManpower: 360,
+        startingTech: 3,
+        troopsPerTerritory: 14,
+        atWarWith: ['ROC_39'],
+        aiPersonality: 'expansionist',
+      },
+      {
+        id: 'MAN_39',
+        name: 'Manchukuo',
+        color: '#f59e0b',
+        flag: { kind: 'niemela', id: 'manchukuo', name: 'Manchukuo' },
+        government: 'empire',
+        motto: 'Harmony of Five Races',
+        capitalLonLat: [125.3, 43.9],
+        provinceIds: ['CN_HL', 'CN_JL', 'CN_LN', 'CN_NM'],
+        startingTreasury: 250,
+        startingManpower: 190,
+        startingTech: 2,
+        troopsPerTerritory: 11,
+        overlordId: 'JPN_39',
+        tributeRate: 0.25,
+        loyalty: 82,
+        vassalStance: 'aggressive',
+        aiPersonality: 'balanced',
+      },
+      {
+        id: 'ROC_39',
+        name: 'Republic of China',
+        color: '#0284c7',
+        flag: { kind: 'niemela', id: 'TW', name: 'Republic of China' },
+        government: 'republic',
+        motto: 'Blue Sky, White Sun',
+        traits: ['fortress_mentality', 'blitz_logistics'],
+        capitalProvinceId: 'CN_CQ',
+        territoryIso2s: ['CN'],
+        startingTreasury: 420,
+        startingManpower: 440,
+        startingTech: 2,
+        troopsPerTerritory: 13,
+        atWarWith: ['JPN_39'],
+        aiPersonality: 'defensive',
+      },
+      {
+        id: 'USA_39',
+        name: 'United States',
+        color: '#1d4ed8',
+        flag: { kind: 'niemela', id: 'US', name: 'United States' },
+        government: 'federation',
+        motto: 'E Pluribus Unum',
+        traits: ['industrial_engine', 'maritime_hegemony'],
+        capitalLonLat: [-77.0, 38.9],
+        territoryIso2s: ['US', 'PR', 'PH'],
+        startingTreasury: 840,
+        startingManpower: 400,
+        startingTech: 3,
+        troopsPerTerritory: 11,
+        economyBoost: 1,
+        aiPersonality: 'mercantile',
+      },
+      ...WW2_1939_EXTRA_NATIONS,
     ],
   },
 
@@ -1469,6 +1818,7 @@ export function instantiateScenario(
       atWarWith: [...(tpl.atWarWith ?? [])],
       truces: {},
       tradePacts: [],
+      militaryAccess: [],
       relations: {},
       aiPersonality: tpl.aiPersonality ?? 'balanced',
     };
@@ -1524,6 +1874,7 @@ export function instantiateScenario(
         atWarWith: [],
         truces: {},
         tradePacts: [],
+        militaryAccess: [],
         relations: {},
         aiPersonality: 'balanced',
       };
@@ -1588,6 +1939,7 @@ export function instantiateScenario(
         atWarWith: [],
         truces: {},
         tradePacts: [],
+        militaryAccess: [],
         relations: {},
         aiPersonality: 'balanced',
       };
@@ -1662,13 +2014,20 @@ export function instantiateScenario(
   for (const na of Object.values(nations)) {
     for (const ally of na.allies) na.relations[ally] = 75;
     for (const enemy of na.atWarWith) na.relations[enemy] = -80;
-    if (na.overlordId) na.relations[na.overlordId] = 45;
+    if (na.overlordId && nations[na.overlordId]) {
+      na.relations[na.overlordId] = 45;
+      // Automatic mutual Army Pass Pact between every vassal and its overlord
+      if (!na.militaryAccess.includes(na.overlordId)) na.militaryAccess.push(na.overlordId);
+      if (!nations[na.overlordId].militaryAccess.includes(na.id)) {
+        nations[na.overlordId].militaryAccess.push(na.id);
+      }
+    }
   }
 
-  // Initialize Sea Zones & seed starting fleets for coastal nations
-  const seaZones: Record<string, Record<string, NavalStack>> = {};
+  // Initialize single-occupant Sea Zones & seed starting fleets (strictly 1 fleet per sea zone)
+  const seaZones: Record<string, SeaZoneState | null> = {};
   for (const sz of WORLD_MAP.seaZones) {
-    seaZones[sz.id] = {};
+    seaZones[sz.id] = null;
   }
 
   const ownedByNation = new Map<string, string[]>();
@@ -1682,33 +2041,47 @@ export function instantiateScenario(
     list.push(tid);
   }
 
-  for (const nation of Object.values(nations)) {
+  // Prioritize larger empires & maritime hegemonies for first claim on adjacent sea zones
+  const sortedNations = Object.values(nations).sort((a, b) => {
+    const aMaritime = a.traits.includes('maritime_hegemony') ? 1 : 0;
+    const bMaritime = b.traits.includes('maritime_hegemony') ? 1 : 0;
+    const aSize = (ownedByNation.get(a.id)?.length ?? 0) + aMaritime * 25;
+    const bSize = (ownedByNation.get(b.id)?.length ?? 0) + bMaritime * 25;
+    return bSize - aSize;
+  });
+
+  for (const nation of sortedNations) {
     const ownedIds = ownedByNation.get(nation.id) ?? [];
     if (ownedIds.length === 0) continue;
 
-    // Pick capital if coastal, otherwise highest-economy coastal province
-    let bestPort: string | null = null;
-    if (nation.capitalId && (WORLD_MAP.byId[nation.capitalId]?.adjacentSeaZones.length ?? 0) > 0) {
-      bestPort = nation.capitalId;
-    } else {
-      let bestEcon = -1;
-      for (const tid of ownedIds) {
-        const st = WORLD_MAP.byId[tid];
-        if (st && st.adjacentSeaZones.length > 0 && st.baseEconomy > bestEcon) {
-          bestEcon = st.baseEconomy;
-          bestPort = tid;
-        }
+    // Collect coastal provinces ordered with capital first, then highest economy
+    const coastalOwned = ownedIds
+      .filter((tid) => (WORLD_MAP.byId[tid]?.adjacentSeaZones.length ?? 0) > 0)
+      .sort((a, b) => {
+        if (a === nation.capitalId) return -1;
+        if (b === nation.capitalId) return 1;
+        return (WORLD_MAP.byId[b]?.baseEconomy ?? 0) - (WORLD_MAP.byId[a]?.baseEconomy ?? 0);
+      });
+    if (coastalOwned.length === 0) continue;
+
+    // Find first unoccupied adjacent sea zone across coastal provinces
+    let chosenSz: string | null = null;
+    let chosenPortStatic: TerritoryStatic | null = null;
+    for (const pid of coastalOwned) {
+      const pStatic = WORLD_MAP.byId[pid];
+      if (!pStatic) continue;
+      const openSz = pStatic.adjacentSeaZones.find((szId) => szId in seaZones && seaZones[szId] === null);
+      if (openSz) {
+        chosenSz = openSz;
+        chosenPortStatic = pStatic;
+        break;
       }
     }
-    if (!bestPort) continue;
-
-    const portStatic = WORLD_MAP.byId[bestPort];
-    const szId = portStatic?.adjacentSeaZones[0];
-    if (!szId || !seaZones[szId]) continue;
+    if (!chosenSz || !chosenPortStatic) continue;
 
     if (scenario.isShattered) {
-      if (portStatic.baseEconomy >= 6) {
-        seaZones[szId][nation.id] = { ships: 1, embarkedTroops: 0 };
+      if (chosenPortStatic.baseEconomy >= 6) {
+        seaZones[chosenSz] = { ownerId: nation.id, ships: 1, embarkedTroops: 0 };
       }
       continue;
     }
@@ -1719,7 +2092,7 @@ export function instantiateScenario(
     else if (ownedIds.length >= 5) ships = isMaritime ? 5 : 3;
     else ships = isMaritime ? 3 : 1;
 
-    seaZones[szId][nation.id] = { ships, embarkedTroops: 0 };
+    seaZones[chosenSz] = { ownerId: nation.id, ships, embarkedTroops: 0 };
   }
 
   return {

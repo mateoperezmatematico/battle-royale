@@ -10,6 +10,7 @@ import {
   type Nation,
   type NationCustomizationPatch,
   type ScenarioDef,
+  type SeaZoneState,
 } from './types/game';
 import { deriveVassalColor, instantiateScenario } from './data/scenarios';
 import {
@@ -27,7 +28,9 @@ import {
   grantTerritoryToVassal,
   improveRelations,
   liberateVassal,
+  offerToBecomeVassal,
   placateVassal,
+  proposeMilitaryAccess,
   proposePeace,
   queueNavalOrder,
   queueOrder,
@@ -35,6 +38,7 @@ import {
   releaseVassal,
   relocateCapital,
   resolveTurn,
+  revokeMilitaryAccess,
   setVassalStance,
   setVassalTribute,
   signTradePact,
@@ -60,6 +64,40 @@ import { DEFAULT_MAP_DISPLAY_SETTINGS } from './components/MapSettingsPopover';
 
 const SAVE_STORAGE_KEY = 'sovereign_campaign_save_v3';
 const MAP_DISPLAY_STORAGE_KEY = 'sovereign_map_display_v1';
+
+function normalizeLoadedGameState(parsed: GameState): GameState {
+  const nations: GameState['nations'] = {};
+  for (const [nid, n] of Object.entries(parsed.nations ?? {})) {
+    nations[nid] = {
+      ...n,
+      militaryAccess: n.militaryAccess ?? [],
+    };
+  }
+  const seaZones: Record<string, SeaZoneState | null> = {};
+  for (const [szId, raw] of Object.entries((parsed.seaZones ?? {}) as Record<string, unknown>)) {
+    if (!raw || typeof raw !== 'object') {
+      seaZones[szId] = null;
+    } else if ('ownerId' in raw && 'ships' in raw) {
+      seaZones[szId] = raw as SeaZoneState;
+    } else {
+      // Legacy multi-fleet map -> keep largest fleet
+      let best: SeaZoneState | null = null;
+      for (const [ownerId, stack] of Object.entries(raw as Record<string, { ships?: number; embarkedTroops?: number }>)) {
+        if (stack && (stack.ships ?? 0) > (best?.ships ?? 0)) {
+          best = { ownerId, ships: stack.ships ?? 0, embarkedTroops: stack.embarkedTroops ?? 0 };
+        }
+      }
+      seaZones[szId] = best;
+    }
+  }
+  return {
+    ...parsed,
+    nations,
+    seaZones,
+    pendingNavalOrders: parsed.pendingNavalOrders ?? [],
+    lastTurnNavalBattles: parsed.lastTurnNavalBattles ?? [],
+  };
+}
 
 export function App() {
   const [gameState, setGameState] = useState<GameState | null>(null);
@@ -150,12 +188,7 @@ export function App() {
       const raw = localStorage.getItem(SAVE_STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw) as GameState;
-      const normalized: GameState = {
-        ...parsed,
-        seaZones: parsed.seaZones ?? {},
-        pendingNavalOrders: parsed.pendingNavalOrders ?? [],
-        lastTurnNavalBattles: parsed.lastTurnNavalBattles ?? [],
-      };
+      const normalized = normalizeLoadedGameState(parsed);
       setGameState(normalized);
       setSelectedTerritoryId(normalized.nations[normalized.playerNationId]?.capitalId ?? null);
       setSelectedSeaZoneId(null);
@@ -396,6 +429,7 @@ export function App() {
       atWarWith: [],
       truces: {},
       tradePacts: [],
+      militaryAccess: [],
       relations: {},
       aiPersonality: 'balanced',
     };
@@ -441,12 +475,7 @@ export function App() {
       if (!parsed.territories || !parsed.nations || !parsed.playerNationId) {
         throw new Error('Invalid scenario JSON');
       }
-      setGameState({
-        ...parsed,
-        seaZones: parsed.seaZones ?? {},
-        pendingNavalOrders: parsed.pendingNavalOrders ?? [],
-        lastTurnNavalBattles: parsed.lastTurnNavalBattles ?? [],
-      });
+      setGameState(normalizeLoadedGameState(parsed));
       setPaintNationId(parsed.playerNationId);
       setSelectedTerritoryId(parsed.nations[parsed.playerNationId]?.capitalId ?? null);
       setSelectedSeaZoneId(null);
@@ -489,8 +518,8 @@ export function App() {
           if (szId) setSelectedTerritoryId(null);
         }}
         editorPaintMode={editorMode}
-        onProvinceOrder={(fromId, toId, troops) =>
-          setGameState((prev) => (prev ? queueOrder(prev, fromId, toId, troops) : prev))
+        onProvinceOrder={(fromId, toId, troops, actingNationId) =>
+          setGameState((prev) => (prev ? queueOrder(prev, fromId, toId, troops, actingNationId) : prev))
         }
         onNavalOrder={(ord) =>
           setGameState((prev) => (prev ? queueNavalOrder(prev, ord) : prev))
@@ -552,8 +581,8 @@ export function App() {
           onStartTargeting={(fromId) =>
             setTargetingFromId((prev) => (prev === fromId ? null : fromId))
           }
-          onQueueOrder={(fromId, toId, troops) =>
-            setGameState((prev) => (prev ? queueOrder(prev, fromId, toId, troops) : prev))
+          onQueueOrder={(fromId, toId, troops, actingNationId) =>
+            setGameState((prev) => (prev ? queueOrder(prev, fromId, toId, troops, actingNationId) : prev))
           }
           onCancelOrder={(orderId) =>
             setGameState((prev) => (prev ? cancelOrder(prev, orderId) : prev))
@@ -592,8 +621,22 @@ export function App() {
           onSignTradePact={(targetId) =>
             setGameState((prev) => (prev ? signTradePact(prev, prev.playerNationId, targetId) : prev))
           }
+          onProposeMilitaryAccess={(targetId) => {
+            const res = proposeMilitaryAccess(gameState, player.id, targetId);
+            setGameState(res.state);
+            showToast(res.reason);
+          }}
+          onRevokeMilitaryAccess={(targetId) => {
+            setGameState((prev) => (prev ? revokeMilitaryAccess(prev, prev.playerNationId, targetId) : prev));
+            showToast('Army Pass Pact revoked — passing armies returned home.');
+          }}
           onDemandVassalization={(targetId) => {
             const res = demandVassalization(gameState, player.id, targetId);
+            setGameState(res.state);
+            showToast(res.reason);
+          }}
+          onOfferBecomeVassal={(targetId) => {
+            const res = offerToBecomeVassal(gameState, player.id, targetId);
             setGameState(res.state);
             showToast(res.reason);
           }}

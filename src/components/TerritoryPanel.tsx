@@ -9,10 +9,12 @@ import {
   Crown,
   Flag,
   Flame,
+  Footprints,
   Handshake,
   Heart,
   Landmark,
   Shield,
+  ShieldAlert,
   Sparkles,
   Swords,
   Users,
@@ -24,12 +26,15 @@ import { WORLD_MAP, getAllNeighbors, isSeaCrossing } from '../data/worldMap';
 import { COLONIZE_GOLD_COST, COLONIZE_MANPOWER_COST, SHIP_TRANSPORT_CAPACITY } from '../engine/gameEngine';
 import {
   TERRAIN_DEFS,
+  getBecomeVassalAcceptance,
   getFleetInSeaZone,
+  getMilitaryAccessAcceptance,
   getNationEconomy,
   getRecruitCost,
   getShipBuildCost,
   getVassalizationAcceptance,
   getVassalsOf,
+  hasMilitaryAccess,
 } from '../engine/selectors';
 import { FlagImage } from './FlagImage';
 
@@ -40,7 +45,7 @@ interface TerritoryPanelProps {
   onClose: () => void;
   onSelectTerritory: (id: string) => void;
   onStartTargeting: (fromId: string) => void;
-  onQueueOrder: (fromId: string, toId: string, troops: number) => void;
+  onQueueOrder: (fromId: string, toId: string, troops: number, actingNationId?: string) => void;
   onCancelOrder: (orderId: string) => void;
   onRecruit: (territoryId: string, count: number) => void;
   onBuild: (territoryId: string, kind: 'economy' | 'barracks' | 'fort') => void;
@@ -54,7 +59,10 @@ interface TerritoryPanelProps {
   onFormAlliance: (targetId: string) => void;
   onBreakAlliance: (targetId: string) => void;
   onSignTradePact: (targetId: string) => void;
+  onProposeMilitaryAccess: (targetId: string) => void;
+  onRevokeMilitaryAccess: (targetId: string) => void;
   onDemandVassalization: (targetId: string) => void;
+  onOfferBecomeVassal: (targetId: string) => void;
   onDeclareIndependence: () => void;
   onSwitchPlayerNation: (nationId: string) => void;
   onColonizeProvince: (territoryId: string) => void;
@@ -84,7 +92,10 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
   onFormAlliance,
   onBreakAlliance,
   onSignTradePact,
+  onProposeMilitaryAccess,
+  onRevokeMilitaryAccess,
   onDemandVassalization,
+  onOfferBecomeVassal,
   onDeclareIndependence,
   onSwitchPlayerNation,
   onColonizeProvince,
@@ -101,9 +112,15 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
   if (!player) return null;
 
   const neighborIds = getAllNeighbors(territoryId);
-  const queuedFromHere = gameState.pendingOrders.filter((o) => o.fromId === territoryId);
+  const myStationed = tState.ownerId !== player.id ? tState.stationedArmies?.[player.id] ?? 0 : 0;
+  const queuedFromHere = gameState.pendingOrders.filter(
+    (o) => o.fromId === territoryId && o.nationId === player.id
+  );
   const queuedOut = queuedFromHere.reduce((acc, o) => acc + o.troops, 0);
-  const availableToSend = Math.max(0, tState.troops - 1 - queuedOut);
+  const availableToSend =
+    tState.ownerId === player.id
+      ? Math.max(0, tState.troops - 1 - queuedOut)
+      : Math.max(0, myStationed - queuedOut);
 
   const [sendAmount, setSendAmount] = useState(Math.max(1, Math.floor(availableToSend * 0.6)));
   const [recruitAmount, setRecruitAmount] = useState(10);
@@ -249,6 +266,8 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
   const isAtWar = player.atWarWith.includes(owner.id);
   const isAlly = player.allies.includes(owner.id);
   const hasTrade = player.tradePacts.includes(owner.id);
+  const hasAccess = hasMilitaryAccess(gameState, player.id, owner.id);
+  const isAutoAccess = isVassalOfPlayer || isPlayerVassalOfOwner;
 
   const playerVassals = getVassalsOf(gameState, player.id);
   const ownerEcon = getNationEconomy(gameState, owner.id);
@@ -262,6 +281,14 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
   );
   const recruitCost = getRecruitCost(player, recruitAmount);
   const vassalCheck = !isOwned && !owner.overlordId ? getVassalizationAcceptance(gameState, player.id, owner.id) : null;
+  const accessCheck =
+    !isOwned && !isAutoAccess && !isAtWar && !hasAccess
+      ? getMilitaryAccessAcceptance(gameState, player.id, owner.id)
+      : null;
+  const becomeVassalCheck =
+    !isOwned && !player.overlordId && !owner.overlordId
+      ? getBecomeVassalAcceptance(gameState, player.id, owner.id)
+      : null;
 
   return (
     <aside className="absolute top-20 left-3 bottom-24 z-20 w-80 max-w-[calc(100vw-24px)] glass-panel rounded-2xl flex flex-col overflow-hidden">
@@ -414,13 +441,14 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                       if (!nStat || !nState) return null;
                       const sea = isSeaCrossing(territoryId, nid);
                       const friendly = nOwner?.id === player.id;
+                      const canPass = Boolean(nOwner && !friendly && hasMilitaryAccess(gameState, player.id, nOwner.id));
                       const unclaimed = !nOwner;
-                      const isAllyTarget = nOwner ? player.allies.includes(nOwner.id) : false;
+                      const isAllyTarget = Boolean(nOwner && !canPass && player.allies.includes(nOwner.id));
                       return (
                         <button
                           key={nid}
                           disabled={isAllyTarget}
-                          onClick={() => onQueueOrder(territoryId, nid, Math.min(sendAmount, availableToSend))}
+                          onClick={() => onQueueOrder(territoryId, nid, Math.min(sendAmount, availableToSend), player.id)}
                           className="w-full flex items-center justify-between px-2 py-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-800 text-[11px] disabled:opacity-40"
                         >
                           <span className="truncate text-slate-200">
@@ -431,14 +459,16 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                             className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                               friendly
                                 ? 'bg-sky-500/20 text-sky-300'
-                                : unclaimed
-                                  ? 'bg-amber-500/20 text-amber-300'
-                                  : isAllyTarget
-                                    ? 'bg-emerald-500/20 text-emerald-300'
-                                    : 'bg-rose-500/20 text-rose-300'
+                                : canPass
+                                  ? 'bg-teal-500/20 text-teal-300'
+                                  : unclaimed
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : isAllyTarget
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-rose-500/20 text-rose-300'
                             }`}
                           >
-                            {friendly ? 'Move' : unclaimed ? 'Claim' : isAllyTarget ? 'Ally' : `Attack (${nState.troops})`}
+                            {friendly ? 'Move' : canPass ? 'Pass' : unclaimed ? 'Claim' : isAllyTarget ? 'Ally' : `Attack (${nState.troops})`}
                           </span>
                         </button>
                       );
@@ -470,6 +500,9 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                 ? targetSeaZoneId
                 : staticT.adjacentSeaZones[0];
               const szName = WORLD_MAP.seaZoneById[activeSz]?.name ?? activeSz;
+              const szOcc = (gameState.seaZones ?? {})[activeSz] ?? null;
+              const szOccNation = szOcc ? gameState.nations[szOcc.ownerId] : null;
+              const isBlockaded = Boolean(szOcc && szOcc.ownerId !== player.id);
               const fleet = getFleetInSeaZone(gameState, activeSz, player.id);
               const sCost1 = getShipBuildCost(player, 1);
               const sCost3 = getShipBuildCost(player, 3);
@@ -507,16 +540,22 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                       {fleet.embarkedTroops > 0 ? ` (⚔${fleet.embarkedTroops})` : ''}
                     </div>
                   )}
+                  {isBlockaded && szOccNation && (
+                    <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-rose-500/15 border border-rose-400/40 text-[10px] text-rose-200">
+                      <ShieldAlert className="w-3 h-3 shrink-0 text-rose-400" />
+                      Blockaded by <strong>{szOccNation.name}</strong>
+                    </div>
+                  )}
                   <div className="grid grid-cols-2 gap-1.5">
                     <button
-                      disabled={player.treasury < sCost1.gold || player.manpower < sCost1.manpower}
+                      disabled={isBlockaded || player.treasury < sCost1.gold || player.manpower < sCost1.manpower}
                       onClick={() => onBuildShips(territoryId, activeSz, 1)}
                       className="py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold disabled:opacity-40"
                     >
                       +1 Ship ({sCost1.gold}g)
                     </button>
                     <button
-                      disabled={player.treasury < sCost3.gold || player.manpower < sCost3.manpower}
+                      disabled={isBlockaded || player.treasury < sCost3.gold || player.manpower < sCost3.manpower}
                       onClick={() => onBuildShips(territoryId, activeSz, 3)}
                       className="py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white text-[11px] font-semibold disabled:opacity-40"
                     >
@@ -636,6 +675,93 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
           </>
         )}
 
+        {/* PLAYER PASSING ARMY ON FOREIGN TERRITORY */}
+        {!isOwned && myStationed > 0 && (
+          <div className="glass-subtle rounded-xl p-3 space-y-2 border border-teal-400/45 bg-teal-950/25">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-teal-200 flex items-center gap-1.5">
+                <Footprints className="w-3.5 h-3.5 text-teal-300" />
+                Your Passing Army ({myStationed})
+              </span>
+              <span className="text-[10px] text-teal-300/80 tabular-nums">{availableToSend} avail</span>
+            </div>
+
+            {availableToSend > 0 && (
+              <>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="range"
+                    min={1}
+                    max={availableToSend}
+                    value={Math.min(sendAmount, availableToSend)}
+                    onChange={(e) => setSendAmount(parseInt(e.target.value, 10))}
+                    className="flex-1 accent-teal-400"
+                  />
+                  <span className="text-xs font-bold text-teal-200 w-9 text-right tabular-nums">
+                    {Math.min(sendAmount, availableToSend)}
+                  </span>
+                </div>
+                <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
+                  {neighborIds.map((nid) => {
+                    const nStat = WORLD_MAP.byId[nid];
+                    const nState = gameState.territories[nid];
+                    const nOwner = nState?.ownerId ? gameState.nations[nState.ownerId] : null;
+                    if (!nStat || !nState) return null;
+                    const friendly = nOwner?.id === player.id;
+                    const canPass = Boolean(nOwner && !friendly && hasMilitaryAccess(gameState, player.id, nOwner.id));
+                    const unclaimed = !nOwner;
+                    const isAllyTarget = Boolean(nOwner && !canPass && player.allies.includes(nOwner.id));
+                    return (
+                      <button
+                        key={nid}
+                        disabled={isAllyTarget}
+                        onClick={() => onQueueOrder(territoryId, nid, Math.min(sendAmount, availableToSend), player.id)}
+                        className="w-full flex items-center justify-between px-2 py-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-800 text-[11px] disabled:opacity-40"
+                      >
+                        <span className="truncate text-slate-200">
+                          {isSeaCrossing(territoryId, nid) ? '⚓ ' : ''}
+                          {nStat.name}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                            friendly
+                              ? 'bg-sky-500/20 text-sky-300'
+                              : canPass
+                                ? 'bg-teal-500/20 text-teal-300'
+                                : unclaimed
+                                  ? 'bg-amber-500/20 text-amber-300'
+                                  : isAllyTarget
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-rose-500/20 text-rose-300'
+                          }`}
+                        >
+                          {friendly ? 'Return' : canPass ? 'Pass' : unclaimed ? 'Claim' : isAllyTarget ? 'Ally' : `Attack (${nState.troops})`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            {queuedFromHere.length > 0 && (
+              <div className="pt-1.5 border-t border-teal-800/60 space-y-1">
+                <div className="text-[10px] text-teal-300 font-semibold">Queued Passing Orders:</div>
+                {queuedFromHere.map((o) => (
+                  <div key={o.id} className="flex items-center justify-between text-[11px] bg-slate-900/90 px-2 py-1 rounded">
+                    <span>
+                      → {WORLD_MAP.byId[o.toId]?.name} ({o.troops})
+                    </span>
+                    <button onClick={() => onCancelOrder(o.id)} className="text-rose-400 hover:text-rose-300">
+                      Cancel
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* FOREIGN NATION DIPLOMACY */}
         {!isOwned && (
           <div className="glass-subtle rounded-xl p-3 space-y-2.5">
@@ -649,6 +775,13 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
             {owner.overlordId && (
               <div className="text-xs px-2.5 py-1.5 rounded-lg bg-cyan-500/15 border border-cyan-400/30 text-cyan-200">
                 Subject Vassal of <strong>{gameState.nations[owner.overlordId]?.name}</strong> (Loyalty {owner.loyalty}%)
+              </div>
+            )}
+
+            {isAutoAccess && (
+              <div className="flex items-center gap-1.5 text-[11px] px-2.5 py-1.5 rounded-lg bg-teal-500/15 border border-teal-400/35 text-teal-200">
+                <Footprints className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+                Automatic Army Pass Pact ({isVassalOfPlayer ? 'Vassal' : 'Overlord'})
               </div>
             )}
 
@@ -703,6 +836,32 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                   </div>
                 )}
 
+                {/* Army Pass Pact (Mutual Military Access) */}
+                {!isAtWar && (
+                  hasAccess ? (
+                    <button
+                      onClick={() => onRevokeMilitaryAccess(owner.id)}
+                      className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-teal-500/20 hover:bg-rose-500/25 border border-teal-400/40 text-teal-200 hover:text-rose-200 text-[11px] font-medium transition"
+                    >
+                      <Footprints className="w-3.5 h-3.5" />
+                      Army Pass Active · Revoke Pass
+                    </button>
+                  ) : accessCheck && (
+                    <button
+                      onClick={() => onProposeMilitaryAccess(owner.id)}
+                      title={accessCheck.reason}
+                      className={`w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-[11px] font-medium transition ${
+                        accessCheck.accepted
+                          ? 'bg-teal-500/25 hover:bg-teal-500/35 border border-teal-400/45 text-teal-200'
+                          : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'
+                      }`}
+                    >
+                      <Footprints className="w-3.5 h-3.5" />
+                      Army Pass Pact ({accessCheck.score})
+                    </button>
+                  )
+                )}
+
                 {!isAtWar && !owner.overlordId && (
                   <div className="grid grid-cols-2 gap-1.5">
                     {isAlly ? (
@@ -735,6 +894,21 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                       </button>
                     )}
                   </div>
+                )}
+
+                {becomeVassalCheck && (
+                  <button
+                    onClick={() => onOfferBecomeVassal(owner.id)}
+                    title={becomeVassalCheck.reason}
+                    className={`w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-[11px] font-medium transition ${
+                      becomeVassalCheck.accepted
+                        ? 'bg-indigo-500/25 hover:bg-indigo-500/35 border border-indigo-400/45 text-indigo-200'
+                        : 'bg-slate-900 text-slate-400 hover:text-slate-200 border border-slate-800'
+                    }`}
+                  >
+                    <Crown className="w-3.5 h-3.5" />
+                    Ask to Become Vassal ({becomeVassalCheck.score})
+                  </button>
                 )}
               </div>
             )}

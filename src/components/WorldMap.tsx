@@ -3,7 +3,7 @@ import { Anchor, Coins, Compass, Crosshair, Globe, Maximize2, Minus, Mountain, P
 import type { FlagSpec, GameState, MapDisplaySettings, MapMode, PendingNavalOrder } from '../types/game';
 import { MAP_HEIGHT, MAP_WIDTH, WORLD_MAP, getAllNeighbors, getSeaZoneNeighbors, isSeaCrossing } from '../data/worldMap';
 import { SHIP_TRANSPORT_CAPACITY } from '../engine/gameEngine';
-import { TERRAIN_DEFS } from '../engine/selectors';
+import { TERRAIN_DEFS, hasMilitaryAccess } from '../engine/selectors';
 import { customFlagToDataUrl, getNiemelaFlagUrls } from '../services/flagService';
 import { FlagImage } from './FlagImage';
 import { MapSettingsPopover } from './MapSettingsPopover';
@@ -24,7 +24,7 @@ interface WorldMapProps {
   onChangeDisplaySettings: (settings: MapDisplaySettings) => void;
   onSelectTerritory: (territoryId: string) => void;
   onSelectSeaZone: (seaZoneId: string | null) => void;
-  onProvinceOrder: (fromId: string, toId: string, troops: number) => void;
+  onProvinceOrder: (fromId: string, toId: string, troops: number, actingNationId?: string) => void;
   onNavalOrder: (order: Omit<PendingNavalOrder, 'id'>) => void;
   onCancelTargeting: () => void;
   editorPaintMode?: boolean;
@@ -274,14 +274,17 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     return labels;
   }, [gameState.territories, gameState.nations]);
 
-  // Selected province & tactical neighbor highlights
+  // Selected province & tactical neighbor highlights (includes provinces with player's passing armies)
   const activeSourceId = useMemo(() => {
     if (targetingFromId) return targetingFromId;
-    if (selectedTerritoryId && gameState.territories[selectedTerritoryId]?.ownerId === player?.id) {
-      return selectedTerritoryId;
+    if (selectedTerritoryId && player) {
+      const ts = gameState.territories[selectedTerritoryId];
+      if (ts?.ownerId === player.id || (ts?.stationedArmies?.[player.id] ?? 0) > 0) {
+        return selectedTerritoryId;
+      }
     }
     return null;
-  }, [targetingFromId, selectedTerritoryId, gameState.territories, player?.id]);
+  }, [targetingFromId, selectedTerritoryId, gameState.territories, player]);
 
   const activeNeighbors = useMemo(() => {
     if (!activeSourceId) return new Set<string>();
@@ -436,21 +439,32 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     const activePortSeaZones = new Set(
       activeSourceId ? WORLD_MAP.byId[activeSourceId]?.adjacentSeaZones ?? [] : []
     );
+    const selectedSzOcc = selectedSeaZoneId ? (gameState.seaZones ?? {})[selectedSeaZoneId] : null;
     const playerHasFleetInSelectedSz = Boolean(
-      selectedSeaZoneId && player && ((gameState.seaZones ?? {})[selectedSeaZoneId]?.[player.id]?.ships ?? 0) > 0
+      player && selectedSzOcc && selectedSzOcc.ownerId === player.id && selectedSzOcc.ships > 0
     );
 
     if (showSeaZones || selectedSeaZoneId || hoveredSeaZoneId) {
       for (const sz of WORLD_MAP.seaZones) {
         if (!sz.path2d) continue;
+        const occ = (gameState.seaZones ?? {})[sz.id] ?? null;
+        const occNation = occ ? gameState.nations[occ.ownerId] : null;
         const isSel = sz.id === selectedSeaZoneId;
         const isHov = sz.id === hoveredSeaZoneId;
         const isReachable =
           (playerHasFleetInSelectedSz && selectedSzNeighbors.has(sz.id)) ||
           activePortSeaZones.has(sz.id);
 
+        if (occNation && occ && occ.ships > 0) {
+          ctx.save();
+          ctx.globalAlpha = isSel ? 0.34 : isHov ? 0.28 : 0.22;
+          ctx.fillStyle = occNation.color;
+          ctx.fill(sz.path2d);
+          ctx.restore();
+        }
+
         if (isSel) {
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
           ctx.fill(sz.path2d);
         } else if (isReachable) {
           ctx.fillStyle = 'rgba(34, 211, 238, 0.14)';
@@ -460,12 +474,14 @@ export const WorldMap: React.FC<WorldMapProps> = ({
           ctx.fill(sz.path2d);
         }
 
-        if (showSeaZones || isSel || isReachable || isHov) {
+        if (showSeaZones || isSel || isReachable || isHov || occNation) {
           ctx.strokeStyle = isSel
-            ? 'rgba(56, 189, 248, 0.85)'
+            ? 'rgba(56, 189, 248, 0.9)'
             : isReachable
-              ? 'rgba(34, 211, 238, 0.65)'
-              : 'rgba(186, 230, 253, 0.18)';
+              ? 'rgba(34, 211, 238, 0.72)'
+              : occNation && player?.atWarWith.includes(occNation.id)
+                ? 'rgba(251, 113, 133, 0.45)'
+                : 'rgba(186, 230, 253, 0.18)';
           ctx.lineWidth = (isSel ? 1.8 : isReachable ? 1.4 : 0.75) / s;
           ctx.setLineDash([5 / s, 5 / s]);
           ctx.stroke(sz.path2d);
@@ -577,9 +593,18 @@ export const WorldMap: React.FC<WorldMapProps> = ({
         if (!nt?.path2d || !nState) continue;
         const nOwner = nState.ownerId;
         const friendly = nOwner === player?.id;
+        const canPass = Boolean(nOwner && !friendly && player && hasMilitaryAccess(gameState, player.id, nOwner));
         const unclaimed = nOwner === null;
-        const ally = nOwner ? player?.allies.includes(nOwner) : false;
-        ctx.strokeStyle = friendly ? '#38bdf8' : unclaimed ? '#fbbf24' : ally ? '#34d399' : '#f43f5e';
+        const ally = Boolean(nOwner && !canPass && player?.allies.includes(nOwner));
+        ctx.strokeStyle = friendly
+          ? '#38bdf8'
+          : canPass
+            ? '#2dd4bf'
+            : unclaimed
+              ? '#fbbf24'
+              : ally
+                ? '#34d399'
+                : '#f43f5e';
         ctx.lineWidth = 2.4 / s;
         ctx.stroke(nt.path2d);
       }
@@ -677,8 +702,9 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       if (!fromC || !toC) continue;
       const targetOwner = gameState.territories[ord.toId]?.ownerId ?? null;
       const isFriendly = targetOwner === ord.nationId;
+      const isPass = Boolean(targetOwner && !isFriendly && hasMilitaryAccess(gameState, ord.nationId, targetOwner));
       const isUnclaimed = targetOwner === null;
-      const col = isFriendly ? '#38bdf8' : isUnclaimed ? '#fbbf24' : '#fb7185';
+      const col = isFriendly ? '#38bdf8' : isPass ? '#2dd4bf' : isUnclaimed ? '#fbbf24' : '#fb7185';
 
       ctx.strokeStyle = col;
       ctx.lineWidth = 2.8 / s;
@@ -705,7 +731,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       ctx.font = `700 ${9.5 * badgeScale}px Inter, system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`${isFriendly ? '' : isUnclaimed ? '⚑' : '⚔'}${ord.troops}`, mx, my);
+      ctx.fillText(`${isFriendly ? '' : isPass ? '➜' : isUnclaimed ? '⚑' : '⚔'}${ord.troops}`, mx, my);
     }
 
     // 11. Capital Flag Badges & Strategic Troop Pills
@@ -799,19 +825,69 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(!owner ? '⚑' : String(tState.troops), cx, cy);
+
+      // Passing foreign army badge if player has troops stationed here
+      const playerPassCount = player && tState.ownerId !== player.id ? tState.stationedArmies?.[player.id] ?? 0 : 0;
+      if (playerPassCount > 0) {
+        const bpw = 28 * badgeScale;
+        const bph = 11 * badgeScale;
+        const bx = cx - bpw / 2;
+        const by = cy + ph / 2 + 1.5 * badgeScale;
+        drawRoundedRect(ctx, bx, by, bpw, bph, 4 * badgeScale);
+        ctx.fillStyle = '#042f2e';
+        ctx.fill();
+        ctx.strokeStyle = '#2dd4bf';
+        ctx.lineWidth = 1.1 / s;
+        ctx.stroke();
+        ctx.fillStyle = '#99f6e4';
+        ctx.font = `700 ${7.8 * badgeScale}px Inter, system-ui, sans-serif`;
+        ctx.fillText(`🚩${playerPassCount}`, cx, by + bph / 2);
+      }
+    }
+
+    // 11b. Always show passing army badges for player troops stationed on foreign provinces
+    if (player) {
+      for (const t of WORLD_MAP.territories) {
+        const ts = gameState.territories[t.id];
+        if (!ts || ts.ownerId === player.id) continue;
+        const count = ts.stationedArmies?.[player.id] ?? 0;
+        if (count <= 0) continue;
+        const [cx, cy] = t.centroid;
+        const bpw = 30 * badgeScale;
+        const bph = 12 * badgeScale;
+        drawRoundedRect(ctx, cx - bpw / 2, cy - bph / 2, bpw, bph, 5 * badgeScale);
+        ctx.fillStyle = '#042f2e';
+        ctx.fill();
+        ctx.strokeStyle = '#2dd4bf';
+        ctx.lineWidth = 1.3 / s;
+        ctx.stroke();
+        ctx.fillStyle = '#99f6e4';
+        ctx.font = `700 ${8.0 * badgeScale}px Inter, system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`🚩${count}`, cx, cy);
+      }
     }
 
     // 12. Highlight coastal provinces reachable for amphibious landing when a Sea Zone with embarked troops is selected
+    const selectedSzState = selectedSeaZoneId ? (gameState.seaZones ?? {})[selectedSeaZoneId] : null;
     const selectedPlayerFleet =
-      selectedSeaZoneId && player ? (gameState.seaZones ?? {})[selectedSeaZoneId]?.[player.id] : null;
+      player && selectedSzState && selectedSzState.ownerId === player.id ? selectedSzState : null;
     if (!editorPaintMode && selectedSeaZoneId && selectedPlayerFleet && selectedPlayerFleet.embarkedTroops > 0) {
       const sz = WORLD_MAP.seaZoneById[selectedSeaZoneId];
       for (const pid of sz?.coastalProvinces ?? []) {
         const pt = WORLD_MAP.byId[pid];
         const ps = gameState.territories[pid];
         if (!pt?.path2d || !ps) continue;
+        const canPass = Boolean(ps.ownerId && player && ps.ownerId !== player.id && hasMilitaryAccess(gameState, player.id, ps.ownerId));
         ctx.strokeStyle =
-          ps.ownerId === player?.id ? '#38bdf8' : ps.ownerId === null ? '#fbbf24' : '#f43f5e';
+          ps.ownerId === player?.id
+            ? '#38bdf8'
+            : canPass
+              ? '#2dd4bf'
+              : ps.ownerId === null
+                ? '#fbbf24'
+                : '#f43f5e';
         ctx.lineWidth = 2.0 / s;
         ctx.stroke(pt.path2d);
       }
@@ -821,14 +897,31 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     if (showSeaZones && displaySettings.showEmpireNames && zoom < 3.2) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = `italic 600 ${Math.max(7.5, 9 / Math.pow(zoom, 0.35))}px Inter, system-ui, sans-serif`;
-      ctx.fillStyle = 'rgba(186, 230, 253, 0.32)';
+      ctx.font = `italic 600 ${Math.max(6.8, 8.2 / Math.pow(zoom, 0.35))}px Inter, system-ui, sans-serif`;
+      ctx.fillStyle = 'rgba(186, 230, 253, 0.28)';
       for (const sz of WORLD_MAP.seaZones) {
-        ctx.fillText(sz.name.toUpperCase(), sz.centroid[0], sz.centroid[1] + (zoom < 1.5 ? 16 : 20));
+        if (zoom < 1.3 && !((gameState.seaZones ?? {})[sz.id])) continue;
+        ctx.fillText(sz.name.toUpperCase(), sz.centroid[0], sz.centroid[1] + (zoom < 1.5 ? 14 : 18));
       }
     }
 
-    // 14. Pending Naval Order Arrows (Sail / Embark / Disembark)
+    // 13b. Last-Turn Naval Battle Arrows
+    for (const nb of gameState.lastTurnNavalBattles ?? []) {
+      const fromPt = WORLD_MAP.seaZoneById[nb.fromId]?.centroid;
+      const toPt = WORLD_MAP.seaZoneById[nb.toId]?.centroid;
+      if (!fromPt || !toPt || nb.fromId === nb.toId) continue;
+      if (Math.abs(toPt[0] - fromPt[0]) > MAP_WIDTH * 0.55) continue;
+      const col = nb.won ? '#4ade80' : '#f87171';
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2.0 / s;
+      ctx.beginPath();
+      ctx.moveTo(fromPt[0], fromPt[1]);
+      ctx.lineTo(toPt[0], toPt[1]);
+      ctx.stroke();
+      drawArrowHead(ctx, fromPt[0], fromPt[1], toPt[0], toPt[1], 7 / s, col);
+    }
+
+    // 14. Pending Naval Order Arrows (Sail / Naval Assault / Embark / Disembark)
     for (const nord of gameState.pendingNavalOrders ?? []) {
       const fromPt =
         nord.kind === 'embark'
@@ -841,17 +934,24 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       if (!fromPt || !toPt) continue;
       if (Math.abs(toPt[0] - fromPt[0]) > MAP_WIDTH * 0.55) continue; // skip trans-Pacific wrap line
 
+      const destSeaOcc = nord.kind === 'sail' ? (gameState.seaZones ?? {})[nord.toId] ?? null : null;
+      const isNavalAssault = Boolean(destSeaOcc && destSeaOcc.ownerId !== nord.nationId);
       const targetOwner = nord.kind === 'disembark' ? gameState.territories[nord.toId]?.ownerId ?? null : null;
+      const isPassLand = Boolean(targetOwner && targetOwner !== nord.nationId && hasMilitaryAccess(gameState, nord.nationId, targetOwner));
       const col =
         nord.kind === 'sail'
-          ? '#22d3ee'
+          ? isNavalAssault
+            ? '#fb7185'
+            : '#22d3ee'
           : nord.kind === 'embark'
             ? '#2dd4bf'
             : targetOwner === nord.nationId
               ? '#38bdf8'
-              : targetOwner === null
-                ? '#fbbf24'
-                : '#fb7185';
+              : isPassLand
+                ? '#2dd4bf'
+                : targetOwner === null
+                  ? '#fbbf24'
+                  : '#fb7185';
 
       ctx.strokeStyle = col;
       ctx.lineWidth = 2.6 / s;
@@ -868,7 +968,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       const my = (fromPt[1] + toPt[1]) / 2;
       const txt =
         nord.kind === 'sail'
-          ? `⚓${nord.ships}${nord.troops > 0 ? `+${nord.troops}` : ''}`
+          ? `${isNavalAssault ? '⚓⚔' : '⚓'}${nord.ships}${nord.troops > 0 ? `+${nord.troops}` : ''}`
           : nord.kind === 'embark'
             ? `⚓↑${nord.troops}`
             : `⚓⚔${nord.troops}`;
@@ -887,69 +987,47 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       ctx.fillText(txt, mx, my);
     }
 
-    // 15. Fleet Badges inside occupied Sea Zones
+    // 15. Single Fleet Badge inside each occupied Sea Zone
     const seaZonesState = gameState.seaZones ?? {};
     for (const sz of WORLD_MAP.seaZones) {
-      const fleetsMap = seaZonesState[sz.id];
-      if (!fleetsMap) continue;
-      const list = Object.entries(fleetsMap).filter(([, st]) => st.ships > 0);
-      if (list.length === 0) continue;
+      const occ = seaZonesState[sz.id];
+      if (!occ || occ.ships <= 0) continue;
+      const nation = gameState.nations[occ.ownerId];
+      if (!nation) continue;
 
-      list.sort((a, b) => (a[0] === player?.id ? -1 : b[0] === player?.id ? 1 : b[1].ships - a[1].ships));
-      const maxVisible = selectedSeaZoneId === sz.id || zoom >= 1.8 ? 4 : 2;
-      const shown = list.slice(0, maxVisible);
-      const extra = list.length - shown.length;
+      const label = occ.embarkedTroops > 0 ? `⚓${occ.ships} ⚔${occ.embarkedTroops}` : `⚓${occ.ships}`;
+      const pillW = (occ.embarkedTroops > 0 ? 58 : 38) * badgeScale;
+      const pillH = 15 * badgeScale;
+      const px = sz.centroid[0] - pillW / 2;
+      const py = sz.centroid[1] - pillH / 2;
 
-      const rowH = 15 * badgeScale;
-      const gap = 2 * badgeScale;
-      const totalH = shown.length * rowH + (shown.length - 1) * gap;
-      const startY = sz.centroid[1] - totalH / 2;
+      drawRoundedRect(ctx, px, py, pillW, pillH, 5 * badgeScale);
+      ctx.fillStyle = occ.ownerId === player?.id ? '#0c2447' : '#081220';
+      ctx.fill();
+      ctx.strokeStyle =
+        occ.ownerId === player?.id
+          ? '#facc15'
+          : player?.atWarWith.includes(occ.ownerId)
+            ? '#fb7185'
+            : '#38bdf8';
+      ctx.lineWidth = (occ.ownerId === player?.id ? 1.5 : 1.0) / s;
+      ctx.stroke();
 
-      for (let i = 0; i < shown.length; i++) {
-        const [nid, stack] = shown[i];
-        const nation = gameState.nations[nid];
-        if (!nation) continue;
-        const label = stack.embarkedTroops > 0 ? `⚓${stack.ships} ⚔${stack.embarkedTroops}` : `⚓${stack.ships}`;
-        const pillW = (stack.embarkedTroops > 0 ? 58 : 38) * badgeScale;
-        const px = sz.centroid[0] - pillW / 2;
-        const py = startY + i * (rowH + gap);
+      // Mini flag inside badge
+      const fw = 12 * badgeScale;
+      const fh = 8.5 * badgeScale;
+      const fx = px + 3 * badgeScale;
+      const fy = py + (pillH - fh) / 2;
+      ctx.fillStyle = nation.color;
+      ctx.fillRect(fx, fy, fw, fh);
+      const img = getOrLoadFlagImage(nation.flag, () => setFlagLoadTick((v) => v + 1));
+      if (img) ctx.drawImage(img, fx, fy, fw, fh);
 
-        drawRoundedRect(ctx, px, py, pillW, rowH, 5 * badgeScale);
-        ctx.fillStyle = nid === player?.id ? '#0c2447' : '#081220';
-        ctx.fill();
-        ctx.strokeStyle =
-          nid === player?.id
-            ? '#facc15'
-            : player?.atWarWith.includes(nid)
-              ? '#fb7185'
-              : '#38bdf8';
-        ctx.lineWidth = (nid === player?.id ? 1.5 : 1.0) / s;
-        ctx.stroke();
-
-        // Mini flag inside badge
-        const fw = 12 * badgeScale;
-        const fh = 8.5 * badgeScale;
-        const fx = px + 3 * badgeScale;
-        const fy = py + (rowH - fh) / 2;
-        ctx.fillStyle = nation.color;
-        ctx.fillRect(fx, fy, fw, fh);
-        const img = getOrLoadFlagImage(nation.flag, () => setFlagLoadTick((v) => v + 1));
-        if (img) ctx.drawImage(img, fx, fy, fw, fh);
-
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = `700 ${7.8 * badgeScale}px Inter, system-ui, sans-serif`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, fx + fw + 3 * badgeScale, py + rowH / 2);
-      }
-
-      if (extra > 0) {
-        ctx.fillStyle = 'rgba(186, 230, 253, 0.85)';
-        ctx.font = `600 ${7.5 * badgeScale}px Inter, system-ui, sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.fillText(`+${extra} more`, sz.centroid[0], startY + totalH + 2 * badgeScale);
-      }
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = `700 ${7.8 * badgeScale}px Inter, system-ui, sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, fx + fw + 3 * badgeScale, py + pillH / 2);
     }
 
     ctx.restore();
@@ -1042,14 +1120,16 @@ export const WorldMap: React.FC<WorldMapProps> = ({
 
   const dispatchProvinceAttack = (fromId: string, toId: string) => {
     const t = gameState.territories[fromId];
-    if (!t) return;
+    if (!t || !player) return;
+    const isOwner = t.ownerId === player.id;
+    const pool = isOwner ? Math.max(0, t.troops - 1) : t.stationedArmies?.[player.id] ?? 0;
     const alreadyQueued = gameState.pendingOrders
-      .filter((o) => o.fromId === fromId)
+      .filter((o) => o.fromId === fromId && o.nationId === player.id)
       .reduce((acc, o) => acc + o.troops, 0);
-    const avail = Math.max(0, t.troops - 1 - alreadyQueued);
+    const avail = Math.max(0, pool - alreadyQueued);
     if (avail <= 0) return;
     const troops = Math.max(1, Math.round(avail * attackRatio));
-    onProvinceOrder(fromId, toId, troops);
+    onProvinceOrder(fromId, toId, troops, player.id);
   };
 
   const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1086,18 +1166,20 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     const hit = hitTestMap(e.clientX, e.clientY);
     if (!hit) return;
 
-    // Right-click from selected owned coastal province -> embark onto bordering Sea Zone
+    // Right-click from selected owned/passing coastal province -> embark onto bordering Sea Zone
     if (hit.kind === 'seaZone' && activeSourceId) {
       const portStat = WORLD_MAP.byId[activeSourceId];
       const portState = gameState.territories[activeSourceId];
-      const fleet = (gameState.seaZones ?? {})[hit.id]?.[player.id];
-      if (portStat?.adjacentSeaZones.includes(hit.id) && portState && fleet && fleet.ships > 0) {
-        const queuedLand = gameState.pendingOrders.filter((o) => o.fromId === activeSourceId).reduce((a, o) => a + o.troops, 0);
+      const occ = (gameState.seaZones ?? {})[hit.id] ?? null;
+      if (portStat?.adjacentSeaZones.includes(hit.id) && portState && occ && occ.ownerId === player.id && occ.ships > 0) {
+        const isOwner = portState.ownerId === player.id;
+        const pool = isOwner ? Math.max(0, portState.troops - 1) : portState.stationedArmies?.[player.id] ?? 0;
+        const queuedLand = gameState.pendingOrders.filter((o) => o.fromId === activeSourceId && o.nationId === player.id).reduce((a, o) => a + o.troops, 0);
         const queuedEmb = (gameState.pendingNavalOrders ?? [])
-          .filter((o) => o.kind === 'embark' && o.fromId === activeSourceId)
+          .filter((o) => o.kind === 'embark' && o.fromId === activeSourceId && o.nationId === player.id)
           .reduce((a, o) => a + o.troops, 0);
-        const avail = Math.max(0, portState.troops - 1 - queuedLand - queuedEmb);
-        const freeCap = Math.max(0, fleet.ships * SHIP_TRANSPORT_CAPACITY - fleet.embarkedTroops);
+        const avail = Math.max(0, pool - queuedLand - queuedEmb);
+        const freeCap = Math.max(0, occ.ships * SHIP_TRANSPORT_CAPACITY - occ.embarkedTroops);
         const send = Math.min(freeCap, Math.max(1, Math.round(avail * attackRatio)));
         if (send > 0) {
           onNavalOrder({ nationId: player.id, kind: 'embark', fromId: activeSourceId, toId: hit.id, ships: 0, troops: send });
@@ -1108,22 +1190,22 @@ export const WorldMap: React.FC<WorldMapProps> = ({
 
     // Right-click from selected Sea Zone with player fleet
     if (selectedSeaZoneId) {
-      const fleet = (gameState.seaZones ?? {})[selectedSeaZoneId]?.[player.id];
-      if (fleet && fleet.ships > 0) {
+      const occ = (gameState.seaZones ?? {})[selectedSeaZoneId] ?? null;
+      if (occ && occ.ownerId === player.id && occ.ships > 0) {
         if (hit.kind === 'seaZone' && getSeaZoneNeighbors(selectedSeaZoneId).includes(hit.id)) {
           onNavalOrder({
             nationId: player.id,
             kind: 'sail',
             fromId: selectedSeaZoneId,
             toId: hit.id,
-            ships: fleet.ships,
-            troops: Math.min(fleet.embarkedTroops, fleet.ships * SHIP_TRANSPORT_CAPACITY),
+            ships: occ.ships,
+            troops: Math.min(occ.embarkedTroops, occ.ships * SHIP_TRANSPORT_CAPACITY),
           });
           return;
         }
         if (
           hit.kind === 'territory' &&
-          fleet.embarkedTroops > 0 &&
+          occ.embarkedTroops > 0 &&
           WORLD_MAP.seaZoneById[selectedSeaZoneId]?.coastalProvinces.includes(hit.id)
         ) {
           onNavalOrder({
@@ -1132,7 +1214,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
             fromId: selectedSeaZoneId,
             toId: hit.id,
             ships: 0,
-            troops: fleet.embarkedTroops,
+            troops: occ.embarkedTroops,
           });
           return;
         }
@@ -1230,14 +1312,14 @@ export const WorldMap: React.FC<WorldMapProps> = ({
 
       {/* Floating Fleet Action Bar when a Sea Zone with a player fleet is selected */}
       {!editorPaintMode && selectedSeaZoneId && player && (() => {
-        const myFleet = (gameState.seaZones ?? {})[selectedSeaZoneId]?.[player.id];
-        if (!myFleet || myFleet.ships <= 0) return null;
+        const occ = (gameState.seaZones ?? {})[selectedSeaZoneId] ?? null;
+        if (!occ || occ.ownerId !== player.id || occ.ships <= 0) return null;
         return (
           <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 glass-panel rounded-2xl px-3.5 py-2 flex flex-wrap items-center gap-2.5 border-sky-400/50 max-w-[92vw]">
             <Anchor className="w-4 h-4 text-sky-400 shrink-0" />
             <span className="text-xs text-sky-100">
-              <strong>{WORLD_MAP.seaZoneById[selectedSeaZoneId]?.name}</strong> · ⚓{myFleet.ships} Ships · ⚔{myFleet.embarkedTroops}/{myFleet.ships * SHIP_TRANSPORT_CAPACITY} Embarked
-              <span className="text-slate-400 hidden md:inline"> — Right-click cyan sea zone to sail, or coast to land</span>
+              <strong>{WORLD_MAP.seaZoneById[selectedSeaZoneId]?.name}</strong> · ⚓{occ.ships} Ships · ⚔{occ.embarkedTroops}/{occ.ships * SHIP_TRANSPORT_CAPACITY} Embarked
+              <span className="text-slate-400 hidden md:inline"> — Right-click cyan sea zone to sail/attack, or coast to land</span>
             </span>
           </div>
         );
@@ -1246,40 +1328,39 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       {/* Sea Zone Hover Tooltip */}
       {!hoveredStatic && hoveredSeaZoneId && WORLD_MAP.seaZoneById[hoveredSeaZoneId] && (() => {
         const sz = WORLD_MAP.seaZoneById[hoveredSeaZoneId];
-        const fleets = Object.entries((gameState.seaZones ?? {})[hoveredSeaZoneId] ?? {}).filter(([, st]) => st.ships > 0);
+        const occ = (gameState.seaZones ?? {})[hoveredSeaZoneId] ?? null;
+        const occNation = occ ? gameState.nations[occ.ownerId] : null;
         return (
           <div className="pointer-events-none absolute top-20 right-4 z-20 glass-panel rounded-xl px-3.5 py-2.5 w-64 space-y-1.5 border-sky-400/40">
             <div className="flex items-center gap-2">
-              <div className="w-8 h-6 rounded bg-sky-500/20 border border-sky-400/40 flex items-center justify-center shrink-0">
-                <Anchor className="w-3.5 h-3.5 text-sky-300" />
-              </div>
+              {occNation ? (
+                <FlagImage flag={occNation.flag} className="w-8 h-5 rounded object-cover border border-white/20 shrink-0" fallbackColor={occNation.color} />
+              ) : (
+                <div className="w-8 h-6 rounded bg-sky-500/20 border border-sky-400/40 flex items-center justify-center shrink-0">
+                  <Anchor className="w-3.5 h-3.5 text-sky-300" />
+                </div>
+              )}
               <div className="min-w-0">
                 <div className="text-xs font-bold text-sky-100 truncate">{sz.name}</div>
                 <div className="text-[10px] text-slate-400">
-                  Sea Zone · {fleets.length} fleet{fleets.length === 1 ? '' : 's'} · {sz.coastalProvinces.length} coasts
+                  {occNation ? `${occNation.name} Fleet` : 'Unclaimed Open Waters'} · {sz.coastalProvinces.length} coasts
                 </div>
               </div>
             </div>
-            {fleets.length > 0 && (
-              <div className="space-y-1 pt-1 border-t border-slate-700/60">
-                {fleets.slice(0, 4).map(([nid, st]) => {
-                  const n = gameState.nations[nid];
-                  if (!n) return null;
-                  return (
-                    <div key={nid} className="flex items-center justify-between text-[10px] text-slate-200 tabular-nums">
-                      <span className="truncate">{n.name}</span>
-                      <span className="text-sky-300 ml-2">
-                        ⚓{st.ships}
-                        {st.embarkedTroops > 0 ? ` · ⚔${st.embarkedTroops}` : ''}
-                      </span>
-                    </div>
-                  );
-                })}
+            {occ && occNation && (
+              <div className="flex items-center justify-between text-[10px] text-slate-200 tabular-nums pt-1 border-t border-slate-700/60">
+                <span className="truncate">{occNation.name}</span>
+                <span className="text-sky-300 ml-2">
+                  ⚓{occ.ships}
+                  {occ.embarkedTroops > 0 ? ` · ⚔${occ.embarkedTroops}` : ''}
+                </span>
               </div>
             )}
             <div className="text-[10px] text-cyan-300">
               {selectedSeaZoneId && getSeaZoneNeighbors(selectedSeaZoneId).includes(hoveredSeaZoneId)
-                ? 'Right-click to sail fleet here'
+                ? occ && occ.ownerId !== player?.id
+                  ? 'Right-click to attack fleet here'
+                  : 'Right-click to sail fleet here'
                 : activeSourceId && WORLD_MAP.byId[activeSourceId]?.adjacentSeaZones.includes(hoveredSeaZoneId)
                   ? 'Click to manage ships · Right-click to embark'
                   : 'Click to open fleet command & shipyard'}
@@ -1334,6 +1415,16 @@ export const WorldMap: React.FC<WorldMapProps> = ({
               {!hoveredOwner
                 ? `${isSeaCrossing(activeSourceId, hoveredStatic.id) ? '⚓ Sea Frontier: ' : '⚑ Frontier: '}Right-click to colonize`
                 : `${isSeaCrossing(activeSourceId, hoveredStatic.id) ? '⚓ Sea Invasion: ' : '⚔ Bordering: '}Right-click to ${hoveredOwner.id === player?.id ? 'reinforce' : 'attack'}`}
+            </div>
+          )}
+          {hoveredState.stationedArmies && Object.keys(hoveredState.stationedArmies).length > 0 && (
+            <div className="space-y-0.5 px-2 py-1 rounded bg-teal-950/60 border border-teal-400/35 text-[10px] text-teal-200">
+              {Object.entries(hoveredState.stationedArmies).map(([nid, amt]) => (
+                <div key={nid} className="flex justify-between tabular-nums">
+                  <span>🚩 {gameState.nations[nid]?.name ?? nid}</span>
+                  <span>{amt}</span>
+                </div>
+              ))}
             </div>
           )}
           <div className="grid grid-cols-3 gap-1 pt-1 border-t border-slate-700/60 text-[10px] text-slate-300 tabular-nums">

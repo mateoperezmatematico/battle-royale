@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { Anchor, ArrowRight, Compass, Flag, Navigation, Ship, Swords, Users, X } from 'lucide-react';
+import { Anchor, ArrowRight, Compass, Flag, Navigation, ShieldAlert, Ship, Swords, Users, X } from 'lucide-react';
 import type { GameState, PendingNavalOrder } from '../types/game';
 import { WORLD_MAP, getSeaZoneNeighbors } from '../data/worldMap';
 import { SHIP_TRANSPORT_CAPACITY } from '../engine/gameEngine';
-import { getShipBuildCost } from '../engine/selectors';
+import { getShipBuildCost, hasMilitaryAccess } from '../engine/selectors';
 import { FlagImage } from './FlagImage';
 
 interface SeaZonePanelProps {
@@ -33,12 +33,19 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
 
   if (!sz || !player) return null;
 
-  const fleetsMap = (gameState.seaZones ?? {})[seaZoneId] ?? {};
-  const fleetEntries = Object.entries(fleetsMap)
-    .filter(([, s]) => s.ships > 0)
-    .sort((a, b) => (a[0] === player.id ? -1 : b[0] === player.id ? 1 : b[1].ships - a[1].ships));
+  const occupant = (gameState.seaZones ?? {})[seaZoneId] ?? null;
+  const occNation = occupant ? gameState.nations[occupant.ownerId] : null;
+  const isMine = Boolean(occupant && occupant.ownerId === player.id);
+  const isBlockaded = Boolean(occupant && occupant.ownerId !== player.id);
+  const isOccWar = Boolean(occNation && player.atWarWith.includes(occNation.id));
+  const isOccAlly = Boolean(
+    occNation &&
+      (player.allies.includes(occNation.id) ||
+        occNation.overlordId === player.id ||
+        player.overlordId === occNation.id)
+  );
 
-  const myFleet = fleetsMap[player.id] ?? { ships: 0, embarkedTroops: 0 };
+  const myFleet = isMine && occupant ? occupant : { ownerId: player.id, ships: 0, embarkedTroops: 0 };
   const myCapacity = myFleet.ships * SHIP_TRANSPORT_CAPACITY;
   const navOrders = (gameState.pendingNavalOrders ?? []).filter(
     (o) => o.nationId === player.id && (o.fromId === seaZoneId || o.toId === seaZoneId)
@@ -58,10 +65,20 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
   const freeCap = Math.max(0, myCapacity - myFleet.embarkedTroops - queuedInTroops);
 
   const myPorts = sz.coastalProvinces
-    .filter((pid) => gameState.territories[pid]?.ownerId === player.id)
-    .sort((a, b) => (gameState.territories[b]?.troops ?? 0) - (gameState.territories[a]?.troops ?? 0));
+    .filter((pid) => {
+      const t = gameState.territories[pid];
+      return t && (t.ownerId === player.id || (t.stationedArmies?.[player.id] ?? 0) > 0);
+    })
+    .sort((a, b) => {
+      const ta = gameState.territories[a];
+      const tb = gameState.territories[b];
+      const va = ta?.ownerId === player.id ? ta.troops : ta?.stationedArmies?.[player.id] ?? 0;
+      const vb = tb?.ownerId === player.id ? tb.troops : tb?.stationedArmies?.[player.id] ?? 0;
+      return vb - va;
+    });
+  const ownedPorts = myPorts.filter((pid) => gameState.territories[pid]?.ownerId === player.id);
 
-  const activePort = myPorts.includes(selectedPortId) ? selectedPortId : myPorts[0] ?? '';
+  const activePort = ownedPorts.includes(selectedPortId) ? selectedPortId : ownedPorts[0] ?? '';
   const cost1 = getShipBuildCost(player, 1);
   const cost3 = getShipBuildCost(player, 3);
   const szNeighbors = getSeaZoneNeighbors(seaZoneId);
@@ -78,13 +95,22 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
       {/* Header */}
       <div className="p-3.5 border-b border-sky-500/25 bg-slate-950/70 flex items-start justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-400/50 flex items-center justify-center shrink-0">
-            <Anchor className="w-5 h-5 text-sky-300" />
-          </div>
+          {occNation ? (
+            <FlagImage
+              flag={occNation.flag}
+              alt={occNation.name}
+              className="w-10 h-7 rounded object-cover border border-white/25 shrink-0"
+              fallbackColor={occNation.color}
+            />
+          ) : (
+            <div className="w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-400/50 flex items-center justify-center shrink-0">
+              <Anchor className="w-5 h-5 text-sky-300" />
+            </div>
+          )}
           <div className="min-w-0">
             <h3 className="font-display text-sm font-bold text-sky-100 truncate">{sz.name}</h3>
             <div className="text-[11px] text-sky-300/80">
-              Naval Sea Zone · {fleetEntries.length} fleet{fleetEntries.length === 1 ? '' : 's'} · {sz.coastalProvinces.length} coasts
+              {occNation ? `Controlled by ${occNation.name}` : 'Unclaimed Open Waters'} · {sz.coastalProvinces.length} coasts
             </div>
           </div>
         </div>
@@ -95,54 +121,46 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
-        {/* Fleets present */}
+        {/* Single-Occupant Naval Controller Card */}
         <div className="glass-subtle rounded-xl p-3 space-y-2">
           <div className="flex items-center justify-between text-xs font-semibold text-slate-200">
             <span className="flex items-center gap-1.5">
               <Ship className="w-3.5 h-3.5 text-sky-400" />
-              Fleets in These Waters
+              Naval Control (1 Fleet Max)
             </span>
           </div>
-          {fleetEntries.length === 0 ? (
-            <div className="text-[11px] text-slate-400">Open waters — no fleets stationed here.</div>
+          {!occupant || !occNation ? (
+            <div className="text-[11px] text-slate-400">
+              Unclaimed Open Waters — sail any fleet here or launch ships from a bordering port to control this sea region.
+            </div>
           ) : (
-            <div className="space-y-1.5">
-              {fleetEntries.map(([nid, stack]) => {
-                const n = gameState.nations[nid];
-                if (!n) return null;
-                const isMine = nid === player.id;
-                const isWar = player.atWarWith.includes(nid);
-                const isAlly = player.allies.includes(nid);
-                return (
-                  <div
-                    key={nid}
-                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg border text-xs ${
-                      isMine
-                        ? 'bg-sky-500/15 border-sky-400/50 text-sky-100'
-                        : isWar
-                          ? 'bg-rose-500/15 border-rose-400/40 text-rose-100'
-                          : 'bg-slate-900/75 border-slate-800 text-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <FlagImage flag={n.flag} className="w-6 h-4 rounded-sm object-cover shrink-0" fallbackColor={n.color} />
-                      <span className="truncate font-medium">{n.name}</span>
-                      {isWar && <span className="text-[9px] px-1 rounded bg-rose-600 text-white">WAR</span>}
-                      {isAlly && <span className="text-[9px] px-1 rounded bg-emerald-600 text-white">ALLY</span>}
-                    </div>
-                    <span className="tabular-nums text-[11px] shrink-0 ml-1">
-                      ⚓{stack.ships}
-                      {stack.embarkedTroops > 0 ? ` · ⚔${stack.embarkedTroops}` : ''}
-                    </span>
-                  </div>
-                );
-              })}
+            <div
+              className={`flex items-center justify-between px-2.5 py-2 rounded-lg border text-xs ${
+                isMine
+                  ? 'bg-sky-500/15 border-sky-400/50 text-sky-100'
+                  : isOccWar
+                    ? 'bg-rose-500/15 border-rose-400/40 text-rose-100'
+                    : isOccAlly
+                      ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-100'
+                      : 'bg-slate-900/75 border-slate-800 text-slate-200'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <FlagImage flag={occNation.flag} className="w-6 h-4 rounded-sm object-cover shrink-0" fallbackColor={occNation.color} />
+                <span className="truncate font-medium">{occNation.name}</span>
+                {isOccWar && <span className="text-[9px] px-1 rounded bg-rose-600 text-white">WAR</span>}
+                {isOccAlly && <span className="text-[9px] px-1 rounded bg-emerald-600 text-white">ALLY</span>}
+              </div>
+              <span className="tabular-nums text-[11px] shrink-0 ml-1">
+                ⚓{occupant.ships}
+                {occupant.embarkedTroops > 0 ? ` · ⚔${occupant.embarkedTroops}` : ''}
+              </span>
             </div>
           )}
         </div>
 
         {/* Player Fleet Command */}
-        {myFleet.ships > 0 && (
+        {isMine && myFleet.ships > 0 && (
           <div className="glass-subtle rounded-xl p-3 space-y-2.5">
             <div className="grid grid-cols-3 gap-1.5 text-center tabular-nums">
               <div className="rounded-lg bg-slate-950/60 p-1.5">
@@ -165,19 +183,27 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
             <div className="space-y-1">
               <div className="text-[11px] font-semibold text-slate-200 flex items-center gap-1.5">
                 <Navigation className="w-3 h-3 text-cyan-400" />
-                Sail Fleet ({availShips} avail)
+                Sail / Attack ({availShips} avail)
               </div>
               <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
                 {szNeighbors.map((nszId) => {
                   const nsz = WORLD_MAP.seaZoneById[nszId];
                   if (!nsz) return null;
-                  const enemyHere = Object.keys((gameState.seaZones ?? {})[nszId] ?? {}).some((nid) =>
-                    player.atWarWith.includes(nid)
+                  const destOcc = (gameState.seaZones ?? {})[nszId] ?? null;
+                  const destNation = destOcc ? gameState.nations[destOcc.ownerId] : null;
+                  const isOwnDest = Boolean(destOcc && destOcc.ownerId === player.id);
+                  const isAllyDest = Boolean(
+                    destNation &&
+                      (player.allies.includes(destNation.id) ||
+                        destNation.overlordId === player.id ||
+                        player.overlordId === destNation.id)
                   );
+                  const isEnemyDest = Boolean(destOcc && !isOwnDest && !isAllyDest);
+
                   return (
                     <div key={nszId} className="flex items-center gap-1">
                       <button
-                        disabled={availShips <= 0}
+                        disabled={availShips <= 0 || isAllyDest}
                         onClick={() =>
                           onQueueNavalOrder({
                             nationId: player.id,
@@ -196,10 +222,22 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
                         </span>
                         <span
                           className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold shrink-0 ml-1 ${
-                            enemyHere ? 'bg-rose-500/25 text-rose-300' : 'bg-cyan-500/20 text-cyan-300'
+                            isEnemyDest
+                              ? 'bg-rose-500/25 text-rose-300'
+                              : isAllyDest
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : isOwnDest
+                                  ? 'bg-sky-500/25 text-sky-300'
+                                  : 'bg-cyan-500/20 text-cyan-300'
                           }`}
                         >
-                          {enemyHere ? 'Engage' : 'Sail'}
+                          {isEnemyDest && destOcc
+                            ? `Attack (⚓${destOcc.ships})`
+                            : isAllyDest
+                              ? 'Ally'
+                              : isOwnDest
+                                ? 'Merge'
+                                : 'Sail'}
                         </span>
                       </button>
                       <button
@@ -215,7 +253,7 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
               </div>
             </div>
 
-            {/* Embark troops from neighboring ports */}
+            {/* Embark troops from neighboring ports or passing armies */}
             {myPorts.length > 0 && freeCap > 0 && (
               <div className="space-y-1 pt-2 border-t border-slate-800">
                 <div className="text-[11px] font-semibold text-slate-200 flex items-center gap-1.5">
@@ -226,13 +264,16 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
                   {myPorts.slice(0, 12).map((pid) => {
                     const pStat = WORLD_MAP.byId[pid];
                     const pState = gameState.territories[pid];
+                    if (!pState) return null;
+                    const isOwner = pState.ownerId === player.id;
+                    const pool = isOwner ? Math.max(0, pState.troops - 1) : pState.stationedArmies?.[player.id] ?? 0;
                     const queuedLand = gameState.pendingOrders
-                      .filter((o) => o.fromId === pid)
+                      .filter((o) => o.fromId === pid && o.nationId === player.id)
                       .reduce((a, o) => a + o.troops, 0);
                     const queuedEmb = (gameState.pendingNavalOrders ?? [])
-                      .filter((o) => o.kind === 'embark' && o.fromId === pid)
+                      .filter((o) => o.kind === 'embark' && o.fromId === pid && o.nationId === player.id)
                       .reduce((a, o) => a + o.troops, 0);
-                    const avail = Math.max(0, (pState?.troops ?? 0) - 1 - queuedLand - queuedEmb);
+                    const avail = Math.max(0, pool - queuedLand - queuedEmb);
                     const load = Math.min(avail, freeCap);
                     if (load <= 0) return null;
                     return (
@@ -250,7 +291,10 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
                         }
                         className="w-full flex items-center justify-between px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px]"
                       >
-                        <span className="truncate text-slate-200">{pStat?.name ?? pid}</span>
+                        <span className="truncate text-slate-200">
+                          {pStat?.name ?? pid}
+                          {!isOwner ? <span className="text-teal-300"> (Pass)</span> : null}
+                        </span>
                         <span className="px-1.5 py-0.5 rounded bg-teal-500/20 text-teal-300 text-[10px] font-semibold tabular-nums">
                           Embark +{load}
                         </span>
@@ -261,7 +305,7 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
               </div>
             )}
 
-            {/* Amphibious Disembark / Overseas Colonization / Invasion */}
+            {/* Amphibious Disembark / Pass Landing / Overseas Colonization / Invasion */}
             {availTroops > 0 && (
               <div className="space-y-1 pt-2 border-t border-slate-800">
                 <div className="text-[11px] font-semibold text-slate-200 flex items-center gap-1.5">
@@ -275,8 +319,9 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
                     if (!pStat || !pState) return null;
                     const owner = pState.ownerId ? gameState.nations[pState.ownerId] : null;
                     const friendly = owner?.id === player.id;
+                    const canPass = Boolean(owner && !friendly && hasMilitaryAccess(gameState, player.id, owner.id));
                     const unclaimed = !owner;
-                    const isAlly = owner ? player.allies.includes(owner.id) : false;
+                    const isAlly = Boolean(owner && !canPass && player.allies.includes(owner.id));
                     if (isAlly) return null;
                     return (
                       <button
@@ -303,12 +348,14 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
                           className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold shrink-0 ml-1 ${
                             friendly
                               ? 'bg-sky-500/20 text-sky-300'
-                              : unclaimed
-                                ? 'bg-amber-500/20 text-amber-300'
-                                : 'bg-rose-500/20 text-rose-300'
+                              : canPass
+                                ? 'bg-teal-500/20 text-teal-300'
+                                : unclaimed
+                                  ? 'bg-amber-500/20 text-amber-300'
+                                  : 'bg-rose-500/20 text-rose-300'
                           }`}
                         >
-                          {friendly ? 'Land' : unclaimed ? 'Colonize' : `Invade (${pState.troops})`}
+                          {friendly ? 'Land' : canPass ? 'Pass' : unclaimed ? 'Colonize' : `Invade (${pState.troops})`}
                         </span>
                       </button>
                     );
@@ -320,7 +367,7 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
         )}
 
         {/* Build Ships from Bordering Port */}
-        {myPorts.length > 0 && (
+        {ownedPorts.length > 0 && (
           <div className="glass-subtle rounded-xl p-3 space-y-2">
             <div className="flex items-center justify-between text-xs font-semibold text-slate-200">
               <span className="flex items-center gap-1.5">
@@ -331,13 +378,21 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
                 {cost1.gold}g · {cost1.manpower} MP/ship
               </span>
             </div>
-            {myPorts.length > 1 && (
+
+            {isBlockaded && occNation && (
+              <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-400/40 text-[11px] text-rose-200">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+                Blockaded by <strong>{occNation.name}</strong> — break blockade to launch ships.
+              </div>
+            )}
+
+            {ownedPorts.length > 1 && (
               <select
                 value={activePort}
                 onChange={(e) => setSelectedPortId(e.target.value)}
                 className="w-full px-2 py-1 text-[11px] rounded bg-slate-950 border border-slate-700 text-slate-200"
               >
-                {myPorts.map((pid) => (
+                {ownedPorts.map((pid) => (
                   <option key={pid} value={pid}>
                     Port: {WORLD_MAP.byId[pid]?.name ?? pid}
                   </option>
@@ -346,14 +401,14 @@ export const SeaZonePanel: React.FC<SeaZonePanelProps> = ({
             )}
             <div className="grid grid-cols-2 gap-1.5">
               <button
-                disabled={!activePort || player.treasury < cost1.gold || player.manpower < cost1.manpower}
+                disabled={isBlockaded || !activePort || player.treasury < cost1.gold || player.manpower < cost1.manpower}
                 onClick={() => onBuildShips(activePort, seaZoneId, 1)}
                 className="py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold disabled:opacity-40 transition"
               >
                 +1 Ship ({cost1.gold}g)
               </button>
               <button
-                disabled={!activePort || player.treasury < cost3.gold || player.manpower < cost3.manpower}
+                disabled={isBlockaded || !activePort || player.treasury < cost3.gold || player.manpower < cost3.manpower}
                 onClick={() => onBuildShips(activePort, seaZoneId, 3)}
                 className="py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white text-xs font-semibold disabled:opacity-40 transition"
               >

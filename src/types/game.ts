@@ -101,6 +101,12 @@ export interface NavalStack {
   embarkedTroops: number;
 }
 
+export interface SeaZoneState {
+  ownerId: string;
+  ships: number;
+  embarkedTroops: number;
+}
+
 export type NavalOrderKind = 'sail' | 'embark' | 'disembark';
 
 export interface PendingNavalOrder {
@@ -155,6 +161,7 @@ export interface TerritoryState {
   economy: number; // 1..20
   barracks: number; // 0..5
   fortLevel: number; // 0..5
+  stationedArmies?: Record<string, number>; // foreign passing armies (military access / vassals)
 }
 
 export interface Nation {
@@ -185,6 +192,7 @@ export interface Nation {
   atWarWith: string[];
   truces: Record<string, number>; // nationId -> turn when truce expires
   tradePacts: string[];
+  militaryAccess: string[];
   relations: Record<string, number>; // -100..100
   aiPersonality: AiPersonality;
 }
@@ -293,7 +301,7 @@ export interface GameState {
   nations: Record<string, Nation>;
   pendingOrders: PendingOrder[];
   lastTurnBattles: BattleArrow[];
-  seaZones: Record<string, Record<string, NavalStack>>;
+  seaZones: Record<string, SeaZoneState | null>;
   pendingNavalOrders: PendingNavalOrder[];
   lastTurnNavalBattles?: NavalBattleArrow[];
   events: TurnEvent[];

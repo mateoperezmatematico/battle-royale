@@ -1,6 +1,12 @@
 import type { GameState, PendingNavalOrder, PendingOrder } from '../types/game';
 import { WORLD_MAP, getAllNeighbors, getSeaZoneNeighbors, isSeaCrossing } from '../data/worldMap';
-import { buildOwnershipIndex, getNationTotalShips, getShipBuildCost, getTechUpgradeCost } from './selectors';
+import {
+  buildOwnershipIndex,
+  getNationTotalShips,
+  getShipBuildCost,
+  getTechUpgradeCost,
+  hasMilitaryAccess,
+} from './selectors';
 
 export interface AiTurnDecision {
   orders: PendingOrder[];
@@ -188,7 +194,8 @@ export function computeAiDecisions(state: GameState): AiTurnDecision {
         } else if (enemyTargets.length === 0 && t.troops > 15 && owned.length > 1) {
           const friendlyFrontline = neighs.filter((nid) => {
             const nt = state.territories[nid];
-            if (!nt || nt.ownerId !== nation.id) return false;
+            if (!nt || !nt.ownerId) return false;
+            if (nt.ownerId !== nation.id && !hasMilitaryAccess(state, nation.id, nt.ownerId)) return false;
             return getAllNeighbors(nid).some((nn) => nation.atWarWith.includes(state.territories[nn]?.ownerId ?? ''));
           });
           if (friendlyFrontline.length > 0) {
@@ -206,29 +213,37 @@ export function computeAiDecisions(state: GameState): AiTurnDecision {
       }
     }
 
-    // Naval Ship Building & Maritime AI
+    // Naval Ship Building & Maritime AI (single-occupant sea zones)
     const coastalOwned = owned.filter((t) => (WORLD_MAP.byId[t.id]?.adjacentSeaZones.length ?? 0) > 0);
     const totalShips = getNationTotalShips(state, nation.id);
     const isMaritime = nation.traits.includes('maritime_hegemony');
-    const maxDesiredShips = Math.min(12, coastalOwned.length + (isMaritime ? 4 : 1));
+    const maxDesiredShips = Math.min(14, coastalOwned.length + (isMaritime ? 5 : 2));
+    const seaZonesState = state.seaZones ?? {};
+
     if (coastalOwned.length > 0 && totalShips < maxDesiredShips && treasury >= 180 && manpower >= 10 && Math.random() < 0.3) {
-      const port = coastalOwned[Math.floor(Math.random() * coastalOwned.length)];
-      const szId = WORLD_MAP.byId[port.id]?.adjacentSeaZones[0];
-      if (szId) {
-        const count = treasury >= 260 && totalShips + 2 <= maxDesiredShips ? 2 : 1;
-        const cost = getShipBuildCost(nation, count);
-        if (treasury >= cost.gold && manpower >= cost.manpower) {
-          treasury -= cost.gold;
-          manpower -= cost.manpower;
-          shipBuilds.push({ territoryId: port.id, seaZoneId: szId, count, costGold: cost.gold, costManpower: cost.manpower });
+      const openPorts = coastalOwned.filter((p) => {
+        const szId = WORLD_MAP.byId[p.id]?.adjacentSeaZones[0];
+        if (!szId) return false;
+        const occ = seaZonesState[szId];
+        return !occ || occ.ownerId === nation.id;
+      });
+      if (openPorts.length > 0) {
+        const port = openPorts[Math.floor(Math.random() * openPorts.length)];
+        const szId = WORLD_MAP.byId[port.id]?.adjacentSeaZones[0];
+        if (szId) {
+          const count = treasury >= 260 && totalShips + 2 <= maxDesiredShips ? 2 : 1;
+          const cost = getShipBuildCost(nation, count);
+          if (treasury >= cost.gold && manpower >= cost.manpower) {
+            treasury -= cost.gold;
+            manpower -= cost.manpower;
+            shipBuilds.push({ territoryId: port.id, seaZoneId: szId, count, costGold: cost.gold, costManpower: cost.manpower });
+          }
         }
       }
     }
 
-    const seaZonesState = state.seaZones ?? {};
-    for (const [szId, fleets] of Object.entries(seaZonesState)) {
-      const myFleet = fleets[nation.id];
-      if (!myFleet || myFleet.ships <= 0) continue;
+    for (const [szId, myFleet] of Object.entries(seaZonesState)) {
+      if (!myFleet || myFleet.ownerId !== nation.id || myFleet.ships <= 0) continue;
       const szStatic = WORLD_MAP.seaZoneById[szId];
       if (!szStatic) continue;
 
@@ -264,14 +279,17 @@ export function computeAiDecisions(state: GameState): AiTurnDecision {
           });
           continue;
         }
-        // Sail toward an adjacent sea zone with enemy or unclaimed coasts
+        // Sail toward an empty/friendly adjacent sea zone with enemy or unclaimed coasts
         const szNeighbors = getSeaZoneNeighbors(szId);
-        const goodNext = szNeighbors.find((nsz) =>
-          (WORLD_MAP.seaZoneById[nsz]?.coastalProvinces ?? []).some((pid) => {
+        const goodNext = szNeighbors.find((nsz) => {
+          const occ = seaZonesState[nsz];
+          if (occ && occ.ownerId !== nation.id && !nation.atWarWith.includes(occ.ownerId)) return false;
+          if (occ && occ.ownerId !== nation.id && occ.ships > myFleet.ships * 1.15) return false;
+          return (WORLD_MAP.seaZoneById[nsz]?.coastalProvinces ?? []).some((pid) => {
             const own = state.territories[pid]?.ownerId;
             return (own && nation.atWarWith.includes(own)) || own === null;
-          })
-        );
+          });
+        });
         if (goodNext && Math.random() < 0.5) {
           navalOrders.push({
             id: `ai-sail-${nation.id}-${szId}-${goodNext}`,
@@ -307,11 +325,12 @@ export function computeAiDecisions(state: GameState): AiTurnDecision {
             continue;
           }
         }
-        // Seek enemy fleets in neighboring sea zones
-        const enemySea = getSeaZoneNeighbors(szId).find((nsz) =>
-          Object.keys(seaZonesState[nsz] ?? {}).some((nid) => nation.atWarWith.includes(nid))
-        );
-        if (enemySea && Math.random() < 0.4) {
+        // Seek weaker/comparable enemy fleets in neighboring sea zones
+        const enemySea = getSeaZoneNeighbors(szId).find((nsz) => {
+          const occ = seaZonesState[nsz];
+          return Boolean(occ && nation.atWarWith.includes(occ.ownerId) && myFleet.ships >= occ.ships * 0.85);
+        });
+        if (enemySea && Math.random() < 0.45) {
           navalOrders.push({
             id: `ai-hunt-${nation.id}-${szId}-${enemySea}`,
             nationId: nation.id,
@@ -321,6 +340,20 @@ export function computeAiDecisions(state: GameState): AiTurnDecision {
             ships: myFleet.ships,
             troops: myFleet.embarkedTroops,
           });
+        } else {
+          // Otherwise expand into adjacent empty sea zone to claim waters
+          const emptySea = getSeaZoneNeighbors(szId).find((nsz) => !seaZonesState[nsz]);
+          if (emptySea && Math.random() < 0.25) {
+            navalOrders.push({
+              id: `ai-patrol-${nation.id}-${szId}-${emptySea}`,
+              nationId: nation.id,
+              kind: 'sail',
+              fromId: szId,
+              toId: emptySea,
+              ships: myFleet.ships,
+              troops: myFleet.embarkedTroops,
+            });
+          }
         }
       }
     }

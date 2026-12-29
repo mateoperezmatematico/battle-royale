@@ -268,7 +268,7 @@ function buildWorldMap(): WorldMapData {
     return pathGen(borderMesh) ?? '';
   };
 
-  // Build 36 Voronoi Sea Zones & connect coastal provinces via TopoJSON shoreline arcs
+  // Build 72 Voronoi Sea Zones & connect coastal provinces via TopoJSON shoreline arcs
   const seaSeeds: [number, number][] = SEA_ZONE_DEFS.map((def) => {
     const pt = projection([def.lon, def.lat]);
     return pt ? [pt[0], pt[1]] : [MAP_WIDTH / 2, MAP_HEIGHT / 2];
@@ -357,7 +357,7 @@ function buildWorldMap(): WorldMapData {
         const pt = projection([lon, lat]);
         if (!pt) return;
         const hit = nearestSeaZone(pt[0], pt[1]);
-        if (hit.dist <= 320) matched.add(hit.id);
+        if (hit.dist <= 240) matched.add(hit.id);
         return;
       }
       for (const sub of coords) sampleCoords(sub);
