@@ -20,6 +20,12 @@ import { GOVERNMENTS } from '../data/governments';
 import { WORLD_MAP, getAllNeighbors, getSeaZoneNeighbors, isSeaCrossing } from '../data/worldMap';
 import { deriveVassalColor } from '../data/scenarios';
 import { FORMABLE_NATIONS, getFormableProgress } from '../data/formables';
+import {
+  findMatchingHistoricalRebellion,
+  getCurrentYear,
+  getHistoricalCivilWarName,
+  matchesRebellionProvince,
+} from '../data/historicalRebellions';
 import { computeSupplyMap, findNextStepToward, reconstructOwnersAtTurn } from './supply';
 import {
   TERRAIN_DEFS,
@@ -3211,7 +3217,7 @@ export function resolveTurn(state: GameState): GameState {
     }
   }
 
-  // 3b. Separatist Rebellions (unrest >= 85)
+  // 3b. Separatist Rebellions (unrest >= 85) — Historical movements with occasional provincial revolts
   const rebelliousRoots = Object.values(next.territories).filter((t) => {
     if (!t.ownerId || (t.unrest ?? 0) < 85) return false;
     const owner = next.nations[t.ownerId];
@@ -3220,29 +3226,33 @@ export function resolveTurn(state: GameState): GameState {
   });
 
   const handledRebelIds = new Set<string>();
-  for (const root of rebelliousRoots) {
-    if (handledRebelIds.has(root.id) || !root.ownerId) continue;
+  for (const rootRef of rebelliousRoots) {
+    const root = next.territories[rootRef.id];
+    if (!root || handledRebelIds.has(root.id) || !root.ownerId) continue;
     const oldOwnerId = root.ownerId;
     const oldOwner = next.nations[oldOwnerId];
     if (!oldOwner || oldOwner.isEliminated) continue;
 
+    const staticRoot = WORLD_MAP.byId[root.id];
+    const coreId = root.coreNationId;
+    const canReviveCore = Boolean(coreId && coreId !== oldOwnerId && next.nations[coreId]?.isEliminated);
+    const histDef = findMatchingHistoricalRebellion(next, root.id, oldOwner);
+
     const cluster = [root];
     handledRebelIds.add(root.id);
-    for (const nid of getAllNeighbors(root.id)) {
-      if (cluster.length >= 3) break;
-      const nt = next.territories[nid];
-      if (!nt || handledRebelIds.has(nid) || nt.ownerId !== oldOwnerId) continue;
-      if (oldOwner.capitalId === nid || (nt.unrest ?? 0) < 55) continue;
-      cluster.push(nt);
-      handledRebelIds.add(nid);
-    }
-
-    const staticRoot = WORLD_MAP.byId[root.id];
-    const sumEcon = cluster.reduce((acc, c) => acc + c.economy, 0);
-    const coreId = root.coreNationId;
     let rebelId: string;
+    let headline = '';
 
-    if (coreId && coreId !== oldOwnerId && next.nations[coreId]?.isEliminated) {
+    if (canReviveCore && coreId && (!histDef || Math.random() < 0.75)) {
+      // Revive conquered historical/core nation
+      for (const nid of getAllNeighbors(root.id)) {
+        if (cluster.length >= 3) break;
+        const nt = next.territories[nid];
+        if (!nt || handledRebelIds.has(nid) || nt.ownerId !== oldOwnerId) continue;
+        if (oldOwner.capitalId === nid || (nt.unrest ?? 0) < 55) continue;
+        cluster.push(nt);
+        handledRebelIds.add(nid);
+      }
       rebelId = coreId;
       const revived = next.nations[rebelId];
       revived.isEliminated = false;
@@ -3252,7 +3262,86 @@ export function resolveTurn(state: GameState): GameState {
       revived.warExhaustion = 0;
       revived.treasury = Math.max(revived.treasury, 180);
       revived.manpower = Math.max(revived.manpower, 110);
+      headline = `INDEPENDENCE UPRISING! ${revived.name} rose against ${oldOwner.name} (${cluster.length} province${cluster.length > 1 ? 's' : ''})!`;
+    } else if (histDef && Math.random() < 0.8) {
+      // Historical rebellion / independence movement across its real homeland
+      const rootNeighbors = new Set(getAllNeighbors(root.id));
+      const candidates = Object.values(next.territories)
+        .filter((nt) => {
+          if (handledRebelIds.has(nt.id) || nt.ownerId !== oldOwnerId) return false;
+          if (oldOwner.capitalId === nt.id) return false;
+          if ((nt.unrest ?? 0) < 35) return false;
+          return matchesRebellionProvince(histDef, WORLD_MAP.byId[nt.id]);
+        })
+        .sort((a, b) => {
+          const aAdj = rootNeighbors.has(a.id) ? 1 : 0;
+          const bAdj = rootNeighbors.has(b.id) ? 1 : 0;
+          if (bAdj !== aAdj) return bAdj - aAdj;
+          return (b.unrest ?? 0) - (a.unrest ?? 0);
+        });
+
+      for (const nt of candidates) {
+        if (cluster.length >= 5) break;
+        cluster.push(nt);
+        handledRebelIds.add(nt.id);
+      }
+
+      rebelId = `HREB_${histDef.id.toUpperCase()}`;
+      const existing = next.nations[rebelId];
+      if (existing) {
+        existing.isEliminated = false;
+        existing.overlordId = null;
+        existing.capitalId = root.id;
+        existing.stability = 82;
+        existing.warExhaustion = 0;
+        existing.treasury = Math.max(existing.treasury, 200);
+        existing.manpower = Math.max(existing.manpower, 130);
+      } else {
+        next.nations[rebelId] = {
+          id: rebelId,
+          name: histDef.name,
+          color: histDef.color,
+          flag: histDef.flag,
+          government: histDef.government,
+          motto: histDef.motto,
+          traits: [],
+          capitalId: root.id,
+          treasury: 200,
+          manpower: 130,
+          techLevel: Math.max(1, oldOwner.techLevel - 1),
+          techBranches: { ...getTechBranches(oldOwner) },
+          stability: 82,
+          warExhaustion: 0,
+          nukes: 0,
+          reparations: [],
+          formedIds: [],
+          isPlayer: false,
+          isEliminated: false,
+          overlordId: null,
+          tributeRate: 0.25,
+          loyalty: 75,
+          vassalStance: 'supportive',
+          syncColorWithOverlord: false,
+          allies: [],
+          atWarWith: [],
+          truces: {},
+          tradePacts: [],
+          militaryAccess: [],
+          relations: {},
+          aiPersonality: 'defensive',
+        };
+      }
+      headline = `HISTORICAL UPRISING — ${histDef.uprisingTitle}! ${histDef.name} rose against ${oldOwner.name} (${cluster.length} province${cluster.length > 1 ? 's' : ''})!`;
     } else {
+      // Occasional local provincial revolt
+      for (const nid of getAllNeighbors(root.id)) {
+        if (cluster.length >= 3) break;
+        const nt = next.territories[nid];
+        if (!nt || handledRebelIds.has(nid) || nt.ownerId !== oldOwnerId) continue;
+        if (oldOwner.capitalId === nid || (nt.unrest ?? 0) < 55) continue;
+        cluster.push(nt);
+        handledRebelIds.add(nid);
+      }
       rebelId = `REB_${next.turn}_${root.id}`.toUpperCase();
       if (next.nations[rebelId]) continue;
       const rebelName = staticRoot?.name ? `Free ${staticRoot.name}` : `Rebels of ${staticRoot?.countryName ?? 'Province'}`;
@@ -3295,8 +3384,10 @@ export function resolveTurn(state: GameState): GameState {
         relations: {},
         aiPersonality: 'defensive',
       };
+      headline = `UPRISING! ${rebelName} rose in rebellion against ${oldOwner.name} (${cluster.length} province${cluster.length > 1 ? 's' : ''})!`;
     }
 
+    const sumEcon = cluster.reduce((acc, c) => acc + c.economy, 0);
     const perGarrison = Math.max(12, Math.round((sumEcon * 2.2) / cluster.length));
     for (const c of cluster) {
       c.ownerId = rebelId;
@@ -3306,16 +3397,11 @@ export function resolveTurn(state: GameState): GameState {
     }
 
     next = declareWar(next, rebelId, oldOwnerId, true);
-    addEvent(
-      next,
-      'rebellion',
-      `UPRISING! ${next.nations[rebelId].name} rose in rebellion against ${oldOwner.name} (${cluster.length} province${cluster.length > 1 ? 's' : ''})!`,
-      [rebelId, oldOwnerId],
-      root.id
-    );
+    addEvent(next, 'rebellion', headline, [rebelId, oldOwnerId], root.id);
   }
 
   // 3c. Civil Wars (large, exhausted, unstable empires)
+  const currentYear = getCurrentYear(next);
   for (const nation of Object.values(next.nations)) {
     if (nation.isEliminated || nation.overlordId) continue;
     const owned = Object.values(next.territories).filter((t) => t.ownerId === nation.id);
@@ -3343,11 +3429,14 @@ export function resolveTurn(state: GameState): GameState {
 
     const cwId = `CW_${next.turn}_${nation.id}`.toUpperCase();
     if (next.nations[cwId]) continue;
-    const cwName = nation.government === 'republic' ? `Free ${nation.name}` : `Revolutionary ${nation.name}`;
+    const cwMeta = getHistoricalCivilWarName(nation, currentYear);
+    const cwName = cwMeta.name;
     next.nations[cwId] = {
       ...nation,
       id: cwId,
       name: cwName,
+      government: cwMeta.government,
+      motto: cwMeta.motto,
       color: deriveVassalColor(nation.color, 2),
       flag: {
         kind: 'custom',

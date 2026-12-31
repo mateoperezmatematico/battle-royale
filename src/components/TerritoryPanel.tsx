@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import type { AirMissionKind, GameState, PendingNavalOrder } from '../types/game';
 import { GOVERNMENTS } from '../data/governments';
+import { findMatchingHistoricalRebellion } from '../data/historicalRebellions';
 import { WORLD_MAP, getAllNeighbors, isSeaCrossing } from '../data/worldMap';
 import {
   COLONIZE_GOLD_COST,
@@ -397,6 +398,18 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
         {(() => {
           const supplied = computeSupplyMap(gameState)[territoryId] ?? false;
           const unrest = tState.unrest ?? 0;
+          const histMovement = findMatchingHistoricalRebellion(gameState, territoryId, owner);
+          const coreRevive =
+            tState.coreNationId &&
+            tState.coreNationId !== owner.id &&
+            gameState.nations[tState.coreNationId]?.isEliminated
+              ? gameState.nations[tState.coreNationId]
+              : null;
+          const movementLabel = coreRevive
+            ? coreRevive.name
+            : histMovement
+              ? `${histMovement.name} (${histMovement.uprisingTitle})`
+              : `Local Separatists (${staticT.name})`;
           return (
             <div className="space-y-1.5">
               <div
@@ -410,7 +423,7 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                 {!supplied && <span className="text-[10px] font-bold">Attrition &amp; -30% Def</span>}
               </div>
 
-              {(unrest > 0 || isOwned) && (
+              {(unrest > 0 || isOwned || histMovement || coreRevive) && (
                 <div className="glass-subtle rounded-lg px-2.5 py-1.5 space-y-1">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="text-slate-300 font-medium">Province Unrest</span>
@@ -423,6 +436,9 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                       className={`h-full transition-all ${unrest >= 65 ? 'bg-rose-500' : unrest >= 30 ? 'bg-amber-400' : 'bg-emerald-400'}`}
                       style={{ width: `${unrest}%` }}
                     />
+                  </div>
+                  <div className="text-[10px] text-amber-200/85 truncate" title={movementLabel}>
+                    Movement: <span className="font-semibold">{movementLabel}</span>
                   </div>
                   {isOwned && unrest > 0 && (
                     <button

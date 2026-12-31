@@ -25,9 +25,9 @@ import {
   krFlag,
 } from './scenarioRosters';
 
-const EAST_GERMANY_IDS = new Set(['DE_BB', 'DE_SN', 'DE_MV', 'DE_TH', 'DE_ST']);
+const EAST_GERMANY_IDS = new Set(['DE_BB', 'DE_SN', 'DE_MV', 'DE_VP', 'DE_TH', 'DE_ST']);
 const PRUSSIA_1812_IDS = new Set([
-  'DE_BB', 'DE_MV', 'RU_KGD',
+  'DE_BB', 'DE_VP', 'RU_KGD',
   'PL_PM', 'PL_ZP', 'PL_KP', 'PL_LB', 'PL_DS', 'PL_OP', 'PL_SL', 'PL_WN', 'PL_PD',
 ]);
 const WW1_GERMAN_POLAND_IDS = new Set([
