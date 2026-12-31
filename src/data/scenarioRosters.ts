@@ -913,7 +913,7 @@ export const CLASSICAL_117_EXTRA_NATIONS: ScenarioNationTemplate[] = [
 // =============================================================================
 export const WW2_1939_EXTRA_NATIONS: ScenarioNationTemplate[] = [
   // Europe 1939
-  n({ id: 'HUN_39', name: 'Kingdom of Hungary', iso2s: ['HU'], flagId: 'kingdom-of-hungary', gov: 'kingdom', color: '#15803d', treasury: 320, manpower: 190, tech: 2, troops: 13 }),
+  n({ id: 'HUN_39', name: 'Kingdom of Hungary', iso2s: ['HU'], flag: krFlag('hu_1918.png', 'Kingdom of Hungary'), gov: 'kingdom', color: '#15803d', treasury: 320, manpower: 190, tech: 2, troops: 13 }),
   n({ id: 'ROU_39', name: 'Kingdom of Romania', iso2s: ['RO'], flagId: 'kingdom-of-romania', gov: 'kingdom', color: '#ca8a04', treasury: 340, manpower: 210, tech: 2 }),
   n({ id: 'BGR_39', name: 'Tsardom of Bulgaria', iso2s: ['BG'], flagId: 'kingdom-of-bulgaria', gov: 'kingdom', color: '#0d9488', treasury: 280, manpower: 170, tech: 2 }),
   n({
