@@ -1037,7 +1037,7 @@ export const KAISERREICH_1936_EXTRA_NATIONS: ScenarioNationTemplate[] = [
     name: 'Kingdom of Hungary',
     provinceIds: ['RO_R1', 'RO_R2', 'RO_R3', 'RO_R4', 'UA_21'],
     iso2s: ['HU', 'SK'],
-    flagId: 'kingdom-of-hungary',
+    flag: krFlag('hu_1918.png', 'Kingdom of Hungary'),
     gov: 'kingdom',
     color: '#15803d',
     capitalLonLat: [19.04, 47.5],

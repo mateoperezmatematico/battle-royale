@@ -1,4 +1,13 @@
-import type { GameState, Nation, NavalStack, RegionExchangeProposal, TerrainType, TerritoryState } from '../types/game';
+import type {
+  GameState,
+  Nation,
+  NavalStack,
+  RegionExchangeProposal,
+  TechBranchId,
+  TechBranches,
+  TerrainType,
+  TerritoryState,
+} from '../types/game';
 import { GOVERNMENTS } from '../data/governments';
 import { MAP_WIDTH, WORLD_MAP, getAllNeighbors } from '../data/worldMap';
 
@@ -172,8 +181,145 @@ export function getAirbaseCapacity(t: TerritoryState): number {
   return (t.airbaseLevel ?? 0) * AIRBASE_CAPACITY_PER_LEVEL;
 }
 
+export function getTechBranches(nation: Nation): TechBranches {
+  if (nation.techBranches) {
+    return {
+      land: Math.min(5, Math.max(1, nation.techBranches.land)),
+      naval: Math.min(5, Math.max(1, nation.techBranches.naval)),
+      air: Math.min(5, Math.max(1, nation.techBranches.air)),
+      industry: Math.min(5, Math.max(1, nation.techBranches.industry)),
+    };
+  }
+  const fb = Math.min(5, Math.max(1, Math.ceil((nation.techLevel ?? 1) * 0.65)));
+  return { land: fb, naval: fb, air: fb, industry: fb };
+}
+
+export function getBranchUpgradeCost(nation: Nation, branch: TechBranchId): number {
+  const branches = getTechBranches(nation);
+  const lv = branches[branch];
+  const gov = GOVERNMENTS[nation.government];
+  let mod = gov.techCostMod;
+  if (nation.traits.includes('industrial_engine')) mod -= 0.18;
+  mod -= (branches.industry - 1) * 0.04;
+  return Math.round(110 * Math.pow(1.48, lv - 1) * Math.max(0.55, mod));
+}
+
+export function getShipTransportCapacity(nation: Nation): number {
+  return getTechBranches(nation).naval >= 3 ? 14 : 10;
+}
+
 export function getAirRange(nation: Nation): number {
-  return 140 + (nation.techLevel - 1) * 32;
+  const airLv = getTechBranches(nation).air;
+  return 140 + (airLv - 1) * 42 + Math.max(0, nation.techLevel - 1) * 10;
+}
+
+export function getArmorCost(nation: Nation, count: number): { gold: number; manpower: number } {
+  const per = nation.traits.includes('industrial_engine') ? 28 : 34;
+  return { gold: Math.ceil(count * per), manpower: count * 2 };
+}
+
+export function getMarineCost(nation: Nation, count: number): { gold: number; manpower: number } {
+  const per = nation.traits.includes('maritime_hegemony') ? 22 : 28;
+  return { gold: Math.ceil(count * per), manpower: count * 2 };
+}
+
+export function getNukeCost(nation: Nation): number {
+  return nation.traits.includes('industrial_engine') ? 380 : 450;
+}
+
+export function canBuildNukes(state: GameState, nation: Nation): boolean {
+  const branches = getTechBranches(nation);
+  return state.startYear >= 1936 || (branches.air >= 5 && branches.industry >= 4);
+}
+
+export function getCanonicalWarKey(idA: string, idB: string): string {
+  return idA < idB ? `${idA}::${idB}` : `${idB}::${idA}`;
+}
+
+export function getWarScore(state: GameState, nationA: string, nationB: string): number {
+  const key = getCanonicalWarKey(nationA, nationB);
+  const raw = state.warScores?.[key] ?? 0;
+  const stored = nationA < nationB ? raw : -raw;
+
+  const tA = Math.max(1, getNationTotalTroops(state, nationA));
+  const tB = Math.max(1, getNationTotalTroops(state, nationB));
+  const pA = getNationTerritories(state, nationA).length;
+  const pB = getNationTerritories(state, nationB).length;
+  const liveBalance = Math.max(-35, Math.min(35, Math.round((tA / tB - 1) * 16 + (pA - pB) * 1.5)));
+  return Math.max(-100, Math.min(100, Math.round(stored + liveBalance)));
+}
+
+export function getProvinceWarScoreCost(state: GameState, territoryId: string): number {
+  const t = state.territories[territoryId];
+  if (!t) return 10;
+  return Math.min(28, Math.max(6, Math.round(t.economy * 1.1 + t.fortLevel * 2 + (t.airbaseLevel ?? 0) * 3 + 4)));
+}
+
+export function getPeaceConferenceBudget(
+  state: GameState,
+  proposerId: string,
+  targetId: string
+): { warScore: number; budget: number; canWhitePeace: boolean } {
+  const warScore = getWarScore(state, proposerId, targetId);
+  const proposer = state.nations[proposerId];
+  const diploBonus = proposer?.traits.includes('diplomatic_corps') ? 12 : 0;
+  const budget = Math.max(0, warScore + diploBonus);
+  return {
+    warScore,
+    budget,
+    canWhitePeace: warScore >= -12 || Boolean(proposer?.traits.includes('diplomatic_corps')),
+  };
+}
+
+export function getUltimatumAcceptance(
+  state: GameState,
+  actorId: string,
+  targetId: string,
+  kind: 'ceding' | 'vassal',
+  territoryIds: string[] = []
+): { score: number; accepted: boolean; reason: string } {
+  const actor = state.nations[actorId];
+  const target = state.nations[targetId];
+  if (!actor || !target || actor.isEliminated || target.isEliminated || actorId === targetId) {
+    return { score: -100, accepted: false, reason: 'Invalid target nation.' };
+  }
+  if (actor.atWarWith.includes(targetId)) {
+    return { score: -100, accepted: false, reason: 'Already at war — use Peace Conference.' };
+  }
+  const ourTroops = Math.max(1, getNationTotalTroops(state, actorId));
+  const theirTroops = Math.max(1, getNationTotalTroops(state, targetId));
+  const ratio = ourTroops / theirTroops;
+  const rel = target.relations[actorId] ?? 0;
+
+  let score = Math.min(60, Math.round((ratio - 1) * 20)) + Math.round(rel * 0.25);
+  if (actor.traits.includes('diplomatic_corps')) score += 14;
+  if ((actor.nukes ?? 0) > 0 && (target.nukes ?? 0) === 0) score += 28;
+  if (target.aiPersonality === 'defensive') score += 8;
+  if (target.aiPersonality === 'expansionist') score -= 12;
+
+  if (kind === 'ceding') {
+    const demandCost = territoryIds.reduce((acc, tid) => acc + getProvinceWarScoreCost(state, tid), 0);
+    score -= Math.round(demandCost * 0.8);
+    const accepted = score >= 35;
+    return {
+      score,
+      accepted,
+      reason: accepted
+        ? `${target.name} bows to pressure and agrees to cede the demanded territory.`
+        : `${target.name} will likely refuse — refusing triggers immediate war!`,
+    };
+  }
+
+  const targetTerrs = getNationTerritories(state, targetId).length;
+  score -= 22 + Math.max(0, (targetTerrs - 3) * 4);
+  const accepted = score >= 45;
+  return {
+    score,
+    accepted,
+    reason: accepted
+      ? `${target.name} submits to your ultimatum and becomes a vassal.`
+      : `${target.name} rejects subjugation — refusing triggers immediate war!`,
+  };
 }
 
 export function isInAirRange(fromId: string, toId: string, nation: Nation): boolean {
@@ -227,6 +373,8 @@ export interface NationEconomyBreakdown {
   tradeIncome: number;
   vassalTributeIn: number;
   vassalTributeOut: number;
+  reparationsIn: number;
+  reparationsOut: number;
   armyUpkeep: number;
   netIncome: number;
   manpowerGain: number;
@@ -246,6 +394,8 @@ export function getNationEconomy(
       tradeIncome: 0,
       vassalTributeIn: 0,
       vassalTributeOut: 0,
+      reparationsIn: 0,
+      reparationsOut: 0,
       armyUpkeep: 0,
       netIncome: 0,
       manpowerGain: 0,
@@ -260,19 +410,25 @@ export function getNationEconomy(
   let baseTax = 0;
   let baseManpower = 0;
   let totalTroops = 0;
+  let totalArmor = 0;
+  let totalMarines = 0;
 
   for (const t of owned) {
     const stat = WORLD_MAP.byId[t.id];
     baseTax += t.economy * 2.6;
     baseManpower += (stat?.baseManpower ?? 3) * 1.4 + t.barracks * 7;
     totalTroops += t.troops;
+    totalArmor += t.armor ?? 0;
+    totalMarines += t.marines ?? 0;
   }
   for (const t of Object.values(state.territories)) {
     const stationed = t.stationedArmies?.[nationId];
     if (stationed) totalTroops += stationed;
   }
 
-  let incomeMult = 1 + gov.incomeMod + (nation.techLevel - 1) * 0.08 + (nation.stability - 70) * 0.002;
+  const branches = getTechBranches(nation);
+  let incomeMult =
+    1 + gov.incomeMod + (nation.techLevel - 1) * 0.08 + (branches.industry - 1) * 0.08 + (nation.stability - 70) * 0.002;
   if (nation.traits.includes('golden_treasury')) incomeMult += 0.2;
   if (nation.traits.includes('maritime_hegemony')) incomeMult += 0.12;
   if (nation.traits.includes('industrial_engine')) incomeMult += 0.12;
@@ -295,22 +451,46 @@ export function getNationEconomy(
     vassalTributeOut = Math.round(baseTax * nation.tributeRate);
   }
 
+  let reparationsOut = 0;
+  for (const rep of nation.reparations ?? []) {
+    if (rep.untilTurn >= state.turn && state.nations[rep.toNationId] && !state.nations[rep.toNationId].isEliminated) {
+      reparationsOut += Math.round(taxIncome * rep.rate);
+    }
+  }
+  let reparationsIn = 0;
+  for (const other of Object.values(state.nations)) {
+    if (other.isEliminated || other.id === nationId) continue;
+    for (const rep of other.reparations ?? []) {
+      if (rep.toNationId === nationId && rep.untilTurn >= state.turn) {
+        const oOwned = ownershipIndex ? ownershipIndex.get(other.id) ?? [] : getNationTerritories(state, other.id);
+        const oTax = oOwned.reduce((acc, t) => acc + t.economy * 2.6, 0);
+        reparationsIn += Math.round(oTax * rep.rate);
+      }
+    }
+  }
+
   const upkeepRate = nation.traits.includes('iron_discipline') ? 0.18 : 0.22;
   const totalShips = getNationTotalShips(state, nationId);
   const totalAircraft = getNationTotalAircraft(state, nationId);
-  const armyUpkeep = Math.round(totalTroops * upkeepRate + totalShips * 1.5 + totalAircraft * 2.0);
+  const armyUpkeep = Math.round(
+    totalTroops * upkeepRate + totalShips * 1.5 + totalAircraft * 2.0 + totalArmor * 0.4 + totalMarines * 0.3
+  );
 
   let mpMult = 1 + gov.manpowerMod;
   if (nation.traits.includes('blitz_logistics')) mpMult += 0.2;
+  if (branches.industry >= 4) mpMult += 0.2;
   const manpowerGain = Math.max(10, Math.round(baseManpower * Math.max(0.5, mpMult)));
 
-  const netIncome = taxIncome + tradeIncome + vassalTributeIn - vassalTributeOut - armyUpkeep;
+  const netIncome =
+    taxIncome + tradeIncome + vassalTributeIn + reparationsIn - vassalTributeOut - reparationsOut - armyUpkeep;
 
   return {
     taxIncome,
     tradeIncome,
     vassalTributeIn,
     vassalTributeOut,
+    reparationsIn,
+    reparationsOut,
     armyUpkeep,
     netIncome,
     manpowerGain,

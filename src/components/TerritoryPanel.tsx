@@ -14,6 +14,7 @@ import {
   Heart,
   Landmark,
   Plane,
+  Radiation,
   Shield,
   ShieldAlert,
   Sparkles,
@@ -24,19 +25,32 @@ import {
 import type { AirMissionKind, GameState, PendingNavalOrder } from '../types/game';
 import { GOVERNMENTS } from '../data/governments';
 import { WORLD_MAP, getAllNeighbors, isSeaCrossing } from '../data/worldMap';
-import { COLONIZE_GOLD_COST, COLONIZE_MANPOWER_COST, SHIP_TRANSPORT_CAPACITY } from '../engine/gameEngine';
+import {
+  COLONIZE_GOLD_COST,
+  COLONIZE_MANPOWER_COST,
+  FUND_REBELS_COST,
+  SHIP_TRANSPORT_CAPACITY,
+  SUBVERT_VASSAL_COST,
+  SUPPRESS_REBELS_GOLD,
+  SUPPRESS_REBELS_MP,
+} from '../engine/gameEngine';
+import { computeSupplyMap } from '../engine/supply';
 import {
   TERRAIN_DEFS,
   getAirRange,
   getAirbaseBuildCost,
   getAirbaseCapacity,
   getAircraftBuildCost,
+  getArmorCost,
   getBecomeVassalAcceptance,
   getFleetInSeaZone,
+  getMarineCost,
   getMilitaryAccessAcceptance,
   getNationEconomy,
   getRecruitCost,
   getShipBuildCost,
+  getTechBranches,
+  getUltimatumAcceptance,
   getVassalizationAcceptance,
   getVassalsOf,
   hasMilitaryAccess,
@@ -78,6 +92,15 @@ interface TerritoryPanelProps {
   onBuildShips: (territoryId: string, seaZoneId: string, count: number) => void;
   onSelectSeaZone: (seaZoneId: string) => void;
   onQueueNavalOrder: (order: Omit<PendingNavalOrder, 'id'>) => void;
+  onRecruitSpecial: (territoryId: string, kind: 'armor' | 'marines', count: number) => void;
+  onSuppressRebels: (territoryId: string) => void;
+  onSetRallyPoint: (territoryId: string | null) => void;
+  onToggleAutoMarch: (territoryId: string) => void;
+  onEnableAllRearAutoMarch: () => void;
+  onSendUltimatum: (targetId: string, kind: 'ceding' | 'vassal', territoryIds?: string[]) => void;
+  onFundRebels: (territoryId: string) => void;
+  onSubvertVassal: (vassalId: string) => void;
+  onLaunchNuke: (territoryId: string) => void;
 }
 
 export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
@@ -115,6 +138,15 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
   onBuildShips,
   onSelectSeaZone,
   onQueueNavalOrder,
+  onRecruitSpecial,
+  onSuppressRebels,
+  onSetRallyPoint,
+  onToggleAutoMarch,
+  onEnableAllRearAutoMarch,
+  onSendUltimatum,
+  onFundRebels,
+  onSubvertVassal,
+  onLaunchNuke,
 }) => {
   const staticT = WORLD_MAP.byId[territoryId];
   const tState = gameState.territories[territoryId];
@@ -361,6 +393,52 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
           </div>
         </div>
 
+        {/* Supply & Unrest Status Bar */}
+        {(() => {
+          const supplied = computeSupplyMap(gameState)[territoryId] ?? false;
+          const unrest = tState.unrest ?? 0;
+          return (
+            <div className="space-y-1.5">
+              <div
+                className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border ${
+                  supplied
+                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-200'
+                    : 'bg-rose-500/20 border-rose-400/50 text-rose-200'
+                }`}
+              >
+                <span>{supplied ? 'Supply Connected' : 'ENCIRCLED / Cut Off'}</span>
+                {!supplied && <span className="text-[10px] font-bold">Attrition &amp; -30% Def</span>}
+              </div>
+
+              {(unrest > 0 || isOwned) && (
+                <div className="glass-subtle rounded-lg px-2.5 py-1.5 space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-300 font-medium">Province Unrest</span>
+                    <span className={`font-bold tabular-nums ${unrest >= 65 ? 'text-rose-400' : unrest >= 30 ? 'text-amber-300' : 'text-emerald-300'}`}>
+                      {unrest}%
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full transition-all ${unrest >= 65 ? 'bg-rose-500' : unrest >= 30 ? 'bg-amber-400' : 'bg-emerald-400'}`}
+                      style={{ width: `${unrest}%` }}
+                    />
+                  </div>
+                  {isOwned && unrest > 0 && (
+                    <button
+                      disabled={player.treasury < SUPPRESS_REBELS_GOLD || player.manpower < SUPPRESS_REBELS_MP}
+                      onClick={() => onSuppressRebels(territoryId)}
+                      className="w-full mt-1 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[10.5px] font-semibold disabled:opacity-40"
+                    >
+                      Suppress Unrest (-35% · {SUPPRESS_REBELS_GOLD}g, {SUPPRESS_REBELS_MP} MP)
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* Owner Quick Customize */}
         {(isOwned || isVassalOfPlayer) && (
           <button
@@ -408,6 +486,98 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
               >
                 Raise +{recruitAmount} Troops
               </button>
+
+              {/* Special Units: Armor & Marines */}
+              {(() => {
+                const br = getTechBranches(player);
+                const armorCost = getArmorCost(player, 1);
+                const armorCost3 = getArmorCost(player, 3);
+                const marineCost = getMarineCost(player, 1);
+                const marineCost3 = getMarineCost(player, 3);
+                const isCoastal = staticT.adjacentSeaZones.length > 0;
+                return (
+                  <div className="pt-2 mt-1 border-t border-slate-800 space-y-1.5 text-[10.5px]">
+                    <div className="flex items-center justify-between text-slate-300 tabular-nums">
+                      <span>🛡 Armor: <strong>{tState.armor ?? 0}</strong></span>
+                      <span>⚓ Marines: <strong>{tState.marines ?? 0}</strong></span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        disabled={br.land < 2 || player.treasury < armorCost.gold || player.manpower < armorCost.manpower}
+                        title={br.land < 2 ? 'Requires Land Doctrine Lv.2' : `Armor +1 (${armorCost.gold}g)`}
+                        onClick={() => onRecruitSpecial(territoryId, 'armor', 1)}
+                        className="py-1 rounded bg-amber-600/80 hover:bg-amber-500 text-white font-semibold disabled:opacity-35"
+                      >
+                        {br.land < 2 ? 'Armor (L2)' : `+1 Armor (${armorCost.gold}g)`}
+                      </button>
+                      <button
+                        disabled={br.land < 2 || player.treasury < armorCost3.gold || player.manpower < armorCost3.manpower}
+                        onClick={() => onRecruitSpecial(territoryId, 'armor', 3)}
+                        className="py-1 rounded bg-amber-700/80 hover:bg-amber-600 text-white font-semibold disabled:opacity-35"
+                      >
+                        +3 ({armorCost3.gold}g)
+                      </button>
+                      <button
+                        disabled={br.naval < 2 || !isCoastal || player.treasury < marineCost.gold || player.manpower < marineCost.manpower}
+                        title={!isCoastal ? 'Coastal province required' : br.naval < 2 ? 'Requires Naval Engineering Lv.2' : `Marines +1 (${marineCost.gold}g)`}
+                        onClick={() => onRecruitSpecial(territoryId, 'marines', 1)}
+                        className="py-1 rounded bg-teal-600/80 hover:bg-teal-500 text-white font-semibold disabled:opacity-35"
+                      >
+                        {!isCoastal ? 'Coast Only' : br.naval < 2 ? 'Marines (N2)' : `+1 Mar (${marineCost.gold}g)`}
+                      </button>
+                      <button
+                        disabled={br.naval < 2 || !isCoastal || player.treasury < marineCost3.gold || player.manpower < marineCost3.manpower}
+                        onClick={() => onRecruitSpecial(territoryId, 'marines', 3)}
+                        className="py-1 rounded bg-teal-700/80 hover:bg-teal-600 text-white font-semibold disabled:opacity-35"
+                      >
+                        +3 ({marineCost3.gold}g)
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* Rally Point & Auto-March */}
+            <div className="glass-subtle rounded-xl p-3 space-y-1.5 border border-emerald-500/25">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-emerald-200 flex items-center gap-1.5">
+                  <Flag className="w-3.5 h-3.5 text-emerald-400" />
+                  Rally Point &amp; Auto-March
+                </span>
+                {player.rallyPointId === territoryId && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">
+                    ACTIVE
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  onClick={() => onSetRallyPoint(player.rallyPointId === territoryId ? null : territoryId)}
+                  className="py-1.5 rounded-lg bg-emerald-600/80 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                >
+                  {player.rallyPointId === territoryId ? 'Clear Rally' : 'Set as Rally'}
+                </button>
+                <button
+                  disabled={!player.rallyPointId || player.rallyPointId === territoryId}
+                  onClick={() => onToggleAutoMarch(territoryId)}
+                  className={`py-1.5 rounded-lg text-[11px] font-semibold border disabled:opacity-40 ${
+                    tState.autoMarchToRally
+                      ? 'bg-emerald-500/25 border-emerald-400 text-emerald-100'
+                      : 'bg-slate-900 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {tState.autoMarchToRally ? 'Auto-March ON' : 'Auto-March OFF'}
+                </button>
+              </div>
+              {player.rallyPointId && (
+                <button
+                  onClick={onEnableAllRearAutoMarch}
+                  className="w-full py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10.5px] text-emerald-300"
+                >
+                  Auto-March All Rear Garrisons → {WORLD_MAP.byId[player.rallyPointId]?.name ?? 'Rally'}
+                </button>
+              )}
             </div>
 
             {/* Military Orders */}
@@ -1050,6 +1220,65 @@ export const TerritoryPanel: React.FC<TerritoryPanelProps> = ({
                   >
                     <Crown className="w-3.5 h-3.5" />
                     Ask to Become Vassal ({becomeVassalCheck.score})
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Covert Ops, Ultimatums & Nuclear Strike */}
+            {!isVassalOfPlayer && (
+              <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                <div className="text-[10.5px] font-semibold text-amber-300/90 uppercase tracking-wider">
+                  Covert Ops &amp; Ultimatums
+                </div>
+                {!isAtWar && !isPlayerVassalOfOwner && (() => {
+                  const cedeCheck = getUltimatumAcceptance(gameState, player.id, owner.id, 'ceding', [territoryId]);
+                  const vasCheck = getUltimatumAcceptance(gameState, player.id, owner.id, 'vassal');
+                  return (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        disabled={owner.capitalId === territoryId}
+                        title={cedeCheck.reason}
+                        onClick={() => onSendUltimatum(owner.id, 'ceding', [territoryId])}
+                        className="py-1.5 px-2 rounded-lg bg-orange-600/25 hover:bg-orange-600/40 border border-orange-400/45 text-orange-200 text-[10.5px] font-semibold disabled:opacity-35"
+                      >
+                        Ultimatum: Cede
+                      </button>
+                      <button
+                        title={vasCheck.reason}
+                        onClick={() => onSendUltimatum(owner.id, 'vassal')}
+                        className="py-1.5 px-2 rounded-lg bg-rose-600/25 hover:bg-rose-600/40 border border-rose-400/45 text-rose-200 text-[10.5px] font-semibold"
+                      >
+                        Ultimatum: Vassal
+                      </button>
+                    </div>
+                  );
+                })()}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    disabled={player.treasury < FUND_REBELS_COST}
+                    onClick={() => onFundRebels(territoryId)}
+                    className="py-1.5 px-2 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-400/40 text-amber-200 text-[10.5px] font-semibold disabled:opacity-40"
+                  >
+                    Fund Rebels ({FUND_REBELS_COST}g)
+                  </button>
+                  {owner.overlordId && owner.overlordId !== player.id && (
+                    <button
+                      disabled={player.treasury < SUBVERT_VASSAL_COST}
+                      onClick={() => onSubvertVassal(owner.id)}
+                      className="py-1.5 px-2 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 border border-purple-400/45 text-purple-200 text-[10.5px] font-semibold disabled:opacity-40"
+                    >
+                      Subvert ({SUBVERT_VASSAL_COST}g)
+                    </button>
+                  )}
+                </div>
+                {isAtWar && (player.nukes ?? 0) > 0 && (
+                  <button
+                    onClick={() => onLaunchNuke(territoryId)}
+                    className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg bg-rose-700 hover:bg-rose-600 border border-rose-300/60 text-white text-xs font-extrabold tracking-wide shadow-lg shadow-rose-900/40"
+                  >
+                    <Radiation className="w-4 h-4 text-yellow-300" />
+                    Launch Nuclear Strike ({player.nukes} left)
                   </button>
                 )}
               </div>

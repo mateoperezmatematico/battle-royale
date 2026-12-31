@@ -4,33 +4,52 @@ import type {
   GovernmentId,
   Nation,
   NationCustomizationPatch,
+  NukeStrikeEffect,
+  PeaceConferenceTerms,
   PendingAirOrder,
   PendingNavalOrder,
   PendingOrder,
   RegionExchangeProposal,
   SeaZoneState,
+  TechBranchId,
   TurnEvent,
+  TurnHistoryEntry,
   VassalStance,
 } from '../types/game';
 import { GOVERNMENTS } from '../data/governments';
 import { WORLD_MAP, getAllNeighbors, getSeaZoneNeighbors, isSeaCrossing } from '../data/worldMap';
 import { deriveVassalColor } from '../data/scenarios';
+import { FORMABLE_NATIONS, getFormableProgress } from '../data/formables';
+import { computeSupplyMap, findNextStepToward, reconstructOwnersAtTurn } from './supply';
 import {
   TERRAIN_DEFS,
   buildOwnershipIndex,
+  canBuildNukes,
+  formatGameDate,
   getAirbaseBuildCost,
   getAirbaseCapacity,
   getAircraftBuildCost,
+  getAirRange,
+  getArmorCost,
   getBecomeVassalAcceptance,
+  getBranchUpgradeCost,
+  getCanonicalWarKey,
+  getMarineCost,
   getMilitaryAccessAcceptance,
   getNationEconomy,
   getNationTerritories,
+  getNukeCost,
+  getPeaceConferenceBudget,
   getPeaceTermsAcceptance,
+  getProvinceWarScoreCost,
   getRecruitCost,
   getRegionExchangeAcceptance,
   getShipBuildCost,
+  getShipTransportCapacity,
+  getTechBranches,
   getTechUpgradeCost,
   getTotalControlledTerritories,
+  getUltimatumAcceptance,
   getVassalizationAcceptance,
   getVassalsOf,
   hasMilitaryAccess,
@@ -39,6 +58,10 @@ import {
 import { computeAiDecisions } from './aiEngine';
 
 export const SHIP_TRANSPORT_CAPACITY = 10;
+export const SUPPRESS_REBELS_GOLD = 25;
+export const SUPPRESS_REBELS_MP = 5;
+export const FUND_REBELS_COST = 95;
+export const SUBVERT_VASSAL_COST = 80;
 
 function cloneState(state: GameState): GameState {
   const clonedSeaZones: Record<string, SeaZoneState | null> = {};
@@ -68,6 +91,9 @@ function cloneState(state: GameState): GameState {
           militaryAccess: [...(v.militaryAccess ?? [])],
           truces: { ...v.truces },
           relations: { ...v.relations },
+          techBranches: v.techBranches ? { ...v.techBranches } : undefined,
+          reparations: v.reparations ? v.reparations.map((r) => ({ ...r })) : [],
+          formedIds: v.formedIds ? [...v.formedIds] : [],
         },
       ])
     ),
@@ -88,8 +114,20 @@ function cloneState(state: GameState): GameState {
           }
         : undefined,
     })),
+    warScores: { ...(state.warScores ?? {}) },
+    history: [...(state.history ?? [])],
+    lastTurnNukes: [...(state.lastTurnNukes ?? [])],
     events: [...state.events],
   };
+}
+
+function adjustWarScore(state: GameState, winnerId: string, loserId: string, delta: number): void {
+  if (!winnerId || !loserId || winnerId === loserId) return;
+  if (!state.warScores) state.warScores = {};
+  const key = getCanonicalWarKey(winnerId, loserId);
+  const sign = winnerId < loserId ? 1 : -1;
+  const cur = state.warScores[key] ?? 0;
+  state.warScores[key] = Math.max(-100, Math.min(100, cur + sign * delta));
 }
 
 function ensureMilitaryAccess(state: GameState, idA: string, idB: string): void {
@@ -347,6 +385,557 @@ export function upgradeTech(state: GameState, nationId: string): GameState {
   next.nations[nationId].techLevel += 1;
   addEvent(next, 'economy', `${nation.name} advanced to Technology Level ${next.nations[nationId].techLevel}.`, [nationId]);
   return next;
+}
+
+export function upgradeTechBranch(state: GameState, nationId: string, branch: TechBranchId): GameState {
+  const nation = state.nations[nationId];
+  if (!nation || nation.isEliminated) return state;
+  const branches = getTechBranches(nation);
+  if (branches[branch] >= 5) return state;
+  const cost = getBranchUpgradeCost(nation, branch);
+  if (nation.treasury < cost) return state;
+
+  const next = cloneState(state);
+  const target = next.nations[nationId];
+  target.treasury -= cost;
+  const nb = { ...getTechBranches(target) };
+  nb[branch] = Math.min(5, nb[branch] + 1);
+  target.techBranches = nb;
+  target.techLevel = Math.min(8, Math.max(target.techLevel, Math.round((nb.land + nb.naval + nb.air + nb.industry) / 2)));
+  const labels: Record<TechBranchId, string> = {
+    land: 'Land Doctrine',
+    naval: 'Naval Engineering',
+    air: 'Aviation & Radar',
+    industry: 'Industry & Logistics',
+  };
+  addEvent(next, 'economy', `${nation.name} advanced ${labels[branch]} to Lv.${nb[branch]}.`, [nationId]);
+  return next;
+}
+
+export function recruitSpecialUnit(
+  state: GameState,
+  territoryId: string,
+  kind: 'armor' | 'marines',
+  count: number
+): GameState {
+  const t = state.territories[territoryId];
+  const st = WORLD_MAP.byId[territoryId];
+  if (!t || !t.ownerId || !st || count <= 0) return state;
+  const nation = state.nations[t.ownerId];
+  if (!nation || nation.isEliminated) return state;
+
+  const branches = getTechBranches(nation);
+  if (kind === 'armor' && branches.land < 2) return state;
+  if (kind === 'marines' && (branches.naval < 2 || st.adjacentSeaZones.length === 0)) return state;
+
+  const cost = kind === 'armor' ? getArmorCost(nation, count) : getMarineCost(nation, count);
+  if (nation.treasury < cost.gold || nation.manpower < cost.manpower) return state;
+
+  const next = cloneState(state);
+  next.nations[nation.id].treasury -= cost.gold;
+  next.nations[nation.id].manpower -= cost.manpower;
+  next.territories[territoryId].troops += count;
+  if (kind === 'armor') next.territories[territoryId].armor = (next.territories[territoryId].armor ?? 0) + count;
+  else next.territories[territoryId].marines = (next.territories[territoryId].marines ?? 0) + count;
+
+  if (nation.isPlayer) {
+    addEvent(
+      next,
+      'economy',
+      `Deployed ${count} ${kind === 'armor' ? 'Armored' : 'Marine'} regiment${count > 1 ? 's' : ''} in ${st.name}.`,
+      [nation.id],
+      territoryId
+    );
+  }
+  return next;
+}
+
+export function buildNuke(state: GameState, nationId: string): GameState {
+  const nation = state.nations[nationId];
+  if (!nation || nation.isEliminated) return state;
+  if (!canBuildNukes(state, nation)) return state;
+  if ((nation.nukes ?? 0) >= 5) return state;
+  const cost = getNukeCost(nation);
+  if (nation.treasury < cost) return state;
+
+  const next = cloneState(state);
+  next.nations[nationId].treasury -= cost;
+  next.nations[nationId].nukes = (next.nations[nationId].nukes ?? 0) + 1;
+  addEvent(next, 'system', `${nation.name} completed a nuclear warhead (Stockpile: ${next.nations[nationId].nukes}).`, [nationId]);
+  return next;
+}
+
+export function launchNuke(state: GameState, attackerId: string, targetTerritoryId: string): { state: GameState; ok: boolean; message: string } {
+  const attacker = state.nations[attackerId];
+  const targetT = state.territories[targetTerritoryId];
+  if (!attacker || !targetT || !targetT.ownerId || attacker.isEliminated) {
+    return { state, ok: false, message: 'Invalid nuclear target.' };
+  }
+  if ((attacker.nukes ?? 0) <= 0) {
+    return { state, ok: false, message: 'No nuclear warheads in stockpile.' };
+  }
+  const targetOwnerId = targetT.ownerId;
+  if (targetOwnerId === attackerId || !attacker.atWarWith.includes(targetOwnerId)) {
+    return { state, ok: false, message: 'You must be at war with the target nation.' };
+  }
+
+  // Range check: owned airbase within 1.5x air range, or ICBM global range from 1962+
+  const hasAirbaseInRange =
+    state.startYear >= 1962 ||
+    Object.values(state.territories).some(
+      (t) =>
+        t.ownerId === attackerId &&
+        (t.airbaseLevel ?? 0) > 0 &&
+        (() => {
+          const a = WORLD_MAP.byId[t.id]?.centroid;
+          const b = WORLD_MAP.byId[targetTerritoryId]?.centroid;
+          if (!a || !b) return false;
+          const dx = Math.min(Math.abs(a[0] - b[0]), 1600 - Math.abs(a[0] - b[0]));
+          const dy = a[1] - b[1];
+          return Math.hypot(dx, dy) <= getAirRange(attacker) * 1.5;
+        })()
+    );
+  if (!hasAirbaseInRange) {
+    return { state, ok: false, message: 'Target is out of nuclear delivery range.' };
+  }
+
+  const next = cloneState(state);
+  const atk = next.nations[attackerId];
+  const def = next.nations[targetOwnerId];
+  const t = next.territories[targetTerritoryId];
+  const tName = WORLD_MAP.byId[targetTerritoryId]?.name ?? targetTerritoryId;
+
+  atk.nukes = Math.max(0, (atk.nukes ?? 0) - 1);
+  atk.stability = Math.max(15, atk.stability - 4);
+  for (const other of Object.values(next.nations)) {
+    if (other.id !== attackerId && !other.isEliminated) {
+      other.relations[attackerId] = Math.max(-100, (other.relations[attackerId] ?? 0) - 15);
+    }
+  }
+
+  const lostTroops = Math.round(t.troops * 0.65);
+  t.troops = Math.max(1, t.troops - lostTroops);
+  t.armor = Math.floor((t.armor ?? 0) * 0.35);
+  t.marines = Math.floor((t.marines ?? 0) * 0.35);
+  t.fortLevel = 0;
+  t.airbaseLevel = 0;
+  t.aircraft = 0;
+  t.economy = Math.max(1, Math.floor(t.economy * 0.5));
+  t.unrest = Math.min(100, (t.unrest ?? 0) + 40);
+  if (def) def.stability = Math.max(10, def.stability - 8);
+
+  adjustWarScore(next, attackerId, targetOwnerId, 18);
+  const eff: NukeStrikeEffect = {
+    id: `nuke-${next.turn}-${targetTerritoryId}-${Date.now()}`,
+    toId: targetTerritoryId,
+    attackerId,
+    turn: next.turn,
+  };
+  next.lastTurnNukes = [...(next.lastTurnNukes ?? []), eff];
+
+  addEvent(
+    next,
+    'war',
+    `NUCLEAR STRIKE on ${tName}! ${atk.name} devastated ${def?.name ?? targetOwnerId} (-${lostTroops} troops, economy halved).`,
+    [attackerId, targetOwnerId],
+    targetTerritoryId
+  );
+  return { state: next, ok: true, message: `Nuclear strike hit ${tName} (-${lostTroops} troops)!` };
+}
+
+export function suppressRebels(state: GameState, territoryId: string): GameState {
+  const t = state.territories[territoryId];
+  if (!t || !t.ownerId || (t.unrest ?? 0) <= 0) return state;
+  const nation = state.nations[t.ownerId];
+  if (!nation || nation.treasury < SUPPRESS_REBELS_GOLD || nation.manpower < SUPPRESS_REBELS_MP) return state;
+
+  const next = cloneState(state);
+  next.nations[nation.id].treasury -= SUPPRESS_REBELS_GOLD;
+  next.nations[nation.id].manpower -= SUPPRESS_REBELS_MP;
+  next.territories[territoryId].unrest = Math.max(0, (next.territories[territoryId].unrest ?? 0) - 35);
+  return next;
+}
+
+export function formNation(state: GameState, nationId: string, formableId: string): { state: GameState; ok: boolean; message: string } {
+  const def = FORMABLE_NATIONS.find((f) => f.id === formableId);
+  const nation = state.nations[nationId];
+  if (!def || !nation || nation.isEliminated) return { state, ok: false, message: 'Invalid formable nation.' };
+  const prog = getFormableProgress(state, nationId, def);
+  if (!prog.eligible) {
+    return {
+      state,
+      ok: false,
+      message: prog.alreadyFormed
+        ? `Already proclaimed ${def.name}.`
+        : `Need ${prog.neededCount} required provinces (${prog.ownedCount}/${prog.neededCount}).`,
+    };
+  }
+
+  const next = cloneState(state);
+  const n = next.nations[nationId];
+  n.name = def.name;
+  n.color = def.color;
+  n.flag = def.flag;
+  n.government = def.government;
+  n.motto = def.motto;
+  n.treasury += def.bonusTreasury;
+  n.stability = Math.min(100, n.stability + def.bonusStability);
+  n.formedIds = [...(n.formedIds ?? []), def.id];
+
+  // Sync vassal colors if synced
+  getVassalsOf(next, nationId).forEach((v, idx) => {
+    if (v.syncColorWithOverlord) next.nations[v.id].color = deriveVassalColor(def.color, idx);
+  });
+
+  // Calm unrest & core owned territories
+  for (const t of Object.values(next.territories)) {
+    if (t.ownerId === nationId) {
+      t.unrest = 0;
+      t.coreNationId = nationId;
+    }
+  }
+
+  addEvent(
+    next,
+    'system',
+    `PROCLAMATION: ${nation.name} united the realm and formed ${def.name}! (+${def.bonusTreasury}g, +${def.bonusStability}% Stability)`,
+    [nationId],
+    n.capitalId ?? undefined
+  );
+  return { state: next, ok: true, message: `Proclaimed ${def.name}!` };
+}
+
+export function setRallyPoint(state: GameState, nationId: string, territoryId: string | null): GameState {
+  const nation = state.nations[nationId];
+  if (!nation) return state;
+  if (territoryId !== null && state.territories[territoryId]?.ownerId !== nationId) return state;
+  const next = cloneState(state);
+  next.nations[nationId].rallyPointId = territoryId;
+  return next;
+}
+
+export function toggleProvinceAutoMarch(state: GameState, territoryId: string): GameState {
+  const t = state.territories[territoryId];
+  if (!t || !t.ownerId) return state;
+  const next = cloneState(state);
+  next.territories[territoryId].autoMarchToRally = !next.territories[territoryId].autoMarchToRally;
+  return next;
+}
+
+export function enableAllRearAutoMarch(state: GameState, nationId: string): GameState {
+  const nation = state.nations[nationId];
+  if (!nation) return state;
+  const next = cloneState(state);
+  for (const t of Object.values(next.territories)) {
+    if (t.ownerId !== nationId) continue;
+    if (t.id === nation.rallyPointId) {
+      t.autoMarchToRally = false;
+      continue;
+    }
+    const isBorder = getAllNeighbors(t.id).some((nid) => next.territories[nid]?.ownerId !== nationId);
+    t.autoMarchToRally = !isBorder;
+  }
+  return next;
+}
+
+export function setObserverMode(state: GameState, enabled: boolean): GameState {
+  const next = cloneState(state);
+  next.observerMode = enabled;
+  return next;
+}
+
+export function sendUltimatum(
+  state: GameState,
+  actorId: string,
+  targetId: string,
+  kind: 'ceding' | 'vassal',
+  territoryIds: string[] = []
+): { state: GameState; accepted: boolean; reason: string } {
+  const actor = state.nations[actorId];
+  const target = state.nations[targetId];
+  if (!actor || !target || actor.isEliminated || target.isEliminated || actorId === targetId) {
+    return { state, accepted: false, reason: 'Invalid ultimatum.' };
+  }
+  const validTerrs = territoryIds.filter(
+    (tid) => state.territories[tid]?.ownerId === targetId && tid !== target.capitalId
+  );
+  if (kind === 'ceding' && validTerrs.length === 0) {
+    return { state, accepted: false, reason: 'Cannot demand enemy capital or unowned province.' };
+  }
+  const check = getUltimatumAcceptance(state, actorId, targetId, kind, validTerrs);
+  if (check.accepted) {
+    const next = cloneState(state);
+    if (kind === 'ceding') {
+      for (const tid of validTerrs) {
+        transferProvincePeacefully(next, tid, actorId);
+        next.territories[tid].unrest = Math.min(100, (next.territories[tid].unrest ?? 0) + 25);
+      }
+      addEvent(
+        next,
+        'conquest',
+        `Ultimatum Accepted: ${target.name} peacefully ceded ${validTerrs.map((id) => WORLD_MAP.byId[id]?.name ?? id).join(', ')} to ${actor.name}!`,
+        [actorId, targetId],
+        validTerrs[0]
+      );
+      return { state: next, accepted: true, reason: `${target.name} yielded and ceded the territory!` };
+    }
+    const t = next.nations[targetId];
+    t.overlordId = actorId;
+    t.tributeRate = 0.25;
+    t.loyalty = 55;
+    t.vassalStance = 'supportive';
+    t.allies = [];
+    ensureMilitaryAccess(next, actorId, targetId);
+    addEvent(next, 'vassal', `Ultimatum Accepted: ${target.name} submitted as a vassal of ${actor.name}!`, [actorId, targetId]);
+    return { state: next, accepted: true, reason: `${target.name} submitted as your vassal!` };
+  }
+
+  // Refusal triggers immediate war!
+  const warState = declareWar(state, actorId, targetId);
+  addEvent(
+    warState,
+    'war',
+    `Ultimatum Rejected: ${target.name} refused ${actor.name}'s demand — WAR!`,
+    [actorId, targetId]
+  );
+  return { state: warState, accepted: false, reason: `${target.name} refused your ultimatum — war declared!` };
+}
+
+export function fundRebels(
+  state: GameState,
+  actorId: string,
+  targetTerritoryId: string
+): { state: GameState; ok: boolean; message: string } {
+  const actor = state.nations[actorId];
+  const t = state.territories[targetTerritoryId];
+  if (!actor || !t || !t.ownerId || t.ownerId === actorId) {
+    return { state, ok: false, message: 'Select a foreign province.' };
+  }
+  if (actor.treasury < FUND_REBELS_COST) {
+    return { state, ok: false, message: `Need ${FUND_REBELS_COST}g to fund rebels.` };
+  }
+  if (t.lastRebelFundTurn !== undefined && state.turn - t.lastRebelFundTurn < 3) {
+    return { state, ok: false, message: 'Rebels in this province were recently funded (wait 3 turns).' };
+  }
+
+  const next = cloneState(state);
+  const ownerId = t.ownerId;
+  next.nations[actorId].treasury -= FUND_REBELS_COST;
+  next.territories[targetTerritoryId].unrest = Math.min(100, (next.territories[targetTerritoryId].unrest ?? 0) + 38);
+  next.territories[targetTerritoryId].lastRebelFundTurn = next.turn;
+
+  const tName = WORLD_MAP.byId[targetTerritoryId]?.name ?? targetTerritoryId;
+  const caught = Math.random() < 0.3;
+  if (caught && next.nations[ownerId]) {
+    next.nations[ownerId].relations[actorId] = Math.max(-100, (next.nations[ownerId].relations[actorId] ?? 0) - 25);
+    addEvent(next, 'rebellion', `${next.nations[ownerId].name} uncovered ${actor.name} funding separatists in ${tName}!`, [actorId, ownerId], targetTerritoryId);
+    return { state: next, ok: true, message: `Rebels funded in ${tName} (+38% unrest), but agents were spotted (-25 rel)!` };
+  }
+  addEvent(next, 'rebellion', `Covert agents sparked unrest in ${tName} (+38% unrest).`, [actorId], targetTerritoryId);
+  return { state: next, ok: true, message: `Secretly funded rebels in ${tName} (+38% unrest)!` };
+}
+
+export function subvertVassal(
+  state: GameState,
+  actorId: string,
+  vassalId: string
+): { state: GameState; ok: boolean; message: string } {
+  const actor = state.nations[actorId];
+  const vassal = state.nations[vassalId];
+  if (!actor || !vassal || !vassal.overlordId || vassal.overlordId === actorId) {
+    return { state, ok: false, message: 'Target is not a foreign vassal.' };
+  }
+  if (actor.treasury < SUBVERT_VASSAL_COST) {
+    return { state, ok: false, message: `Need ${SUBVERT_VASSAL_COST}g to subvert loyalty.` };
+  }
+  const next = cloneState(state);
+  const overlordId = vassal.overlordId;
+  next.nations[actorId].treasury -= SUBVERT_VASSAL_COST;
+  next.nations[vassalId].loyalty = Math.max(0, next.nations[vassalId].loyalty - 22);
+  if (next.nations[overlordId]) {
+    next.nations[overlordId].relations[actorId] = Math.max(-100, (next.nations[overlordId].relations[actorId] ?? 0) - 15);
+  }
+  addEvent(next, 'rebellion', `${actor.name} subverted loyalty in ${vassal.name} (-22 loyalty)!`, [actorId, vassalId, overlordId]);
+  return { state: next, ok: true, message: `Subverted ${vassal.name} (loyalty now ${next.nations[vassalId].loyalty}%).` };
+}
+
+export function proposePeaceConference(
+  state: GameState,
+  proposerId: string,
+  targetId: string,
+  terms: PeaceConferenceTerms
+): { state: GameState; accepted: boolean; summary: string } {
+  const proposer = state.nations[proposerId];
+  const target = state.nations[targetId];
+  if (!proposer || !target || !proposer.atWarWith.includes(targetId)) {
+    return { state, accepted: false, summary: 'Nations are not at war.' };
+  }
+
+  const { budget, canWhitePeace } = getPeaceConferenceBudget(state, proposerId, targetId);
+  const annexIds = Array.from(new Set(terms.annexTerritoryIds)).filter(
+    (id) => state.territories[id]?.ownerId === targetId && id !== target.capitalId
+  );
+  const puppetIds = Array.from(new Set(terms.puppetTerritoryIds)).filter(
+    (id) => state.territories[id]?.ownerId === targetId && id !== target.capitalId && !annexIds.includes(id)
+  );
+  const libIds = Array.from(new Set(terms.liberateNationIds)).filter(
+    (nid) => nid !== targetId && nid !== proposerId && state.nations[nid]?.isEliminated
+  );
+  const targetTerrCount = getNationTerritories(state, targetId).length;
+  const goldDemand = Math.max(0, Math.min(target.treasury, Math.round(terms.immediateGold)));
+
+  let totalCost = 0;
+  for (const id of annexIds) totalCost += getProvinceWarScoreCost(state, id);
+  for (const id of puppetIds) totalCost += Math.round(getProvinceWarScoreCost(state, id) * 0.75);
+  totalCost += libIds.length * 14;
+  if (terms.demandReparations) totalCost += 16;
+  totalCost += Math.ceil(goldDemand / 18);
+  if (terms.forceVassal) totalCost += Math.min(85, 30 + targetTerrCount * 4);
+
+  const isEmpty = totalCost === 0;
+  if (isEmpty && !canWhitePeace) {
+    return { state, accepted: false, summary: 'Warscore too low even for White Peace.' };
+  }
+  if (!isEmpty && totalCost > budget) {
+    return { state, accepted: false, summary: `Demands (${totalCost}) exceed Warscore budget (${budget}).` };
+  }
+
+  const next = cloneState(state);
+  const p = next.nations[proposerId];
+  const t = next.nations[targetId];
+
+  // End wars & clear warscore
+  p.atWarWith = p.atWarWith.filter((id) => id !== targetId);
+  t.atWarWith = t.atWarWith.filter((id) => id !== proposerId);
+  p.truces[targetId] = next.turn + 6;
+  t.truces[proposerId] = next.turn + 6;
+  if (next.warScores) delete next.warScores[getCanonicalWarKey(proposerId, targetId)];
+
+  for (const v of getVassalsOf(next, proposerId)) {
+    v.atWarWith = v.atWarWith.filter((id) => id !== targetId);
+    t.atWarWith = t.atWarWith.filter((id) => id !== v.id);
+  }
+  for (const v of getVassalsOf(next, targetId)) {
+    v.atWarWith = v.atWarWith.filter((id) => id !== proposerId);
+    p.atWarWith = p.atWarWith.filter((id) => id !== v.id);
+  }
+  next.pendingOrders = next.pendingOrders.filter(
+    (o) =>
+      !(o.nationId === proposerId && next.territories[o.toId]?.ownerId === targetId) &&
+      !(o.nationId === targetId && next.territories[o.toId]?.ownerId === proposerId)
+  );
+
+  const parts: string[] = [];
+
+  // Annex provinces
+  for (const id of annexIds) {
+    transferProvincePeacefully(next, id, proposerId);
+    next.territories[id].unrest = Math.min(100, (next.territories[id].unrest ?? 0) + 25);
+  }
+  if (annexIds.length > 0) parts.push(`annexed ${annexIds.length} prov`);
+
+  // Liberate eliminated core nations
+  for (const libId of libIds) {
+    const lib = next.nations[libId];
+    if (!lib) continue;
+    const coreProvs = Object.values(next.territories).filter(
+      (tr) => tr.ownerId === targetId && tr.coreNationId === libId && tr.id !== t.capitalId
+    );
+    if (coreProvs.length === 0) continue;
+    lib.isEliminated = false;
+    lib.overlordId = null;
+    lib.stability = 75;
+    lib.capitalId = coreProvs[0].id;
+    if (!lib.allies.includes(proposerId)) lib.allies.push(proposerId);
+    if (!p.allies.includes(libId)) p.allies.push(libId);
+    for (const cp of coreProvs) {
+      transferProvincePeacefully(next, cp.id, libId);
+      cp.unrest = 0;
+    }
+    parts.push(`liberated ${lib.name}`);
+  }
+
+  // Carve puppet vassal
+  if (puppetIds.length > 0) {
+    const puppetId = `PUP_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`.toUpperCase();
+    const firstStat = WORLD_MAP.byId[puppetIds[0]];
+    const puppetName = (terms.puppetName ?? '').trim() || `Protectorate of ${firstStat?.name ?? 'Treaty Zone'}`;
+    const puppetColor = deriveVassalColor(p.color, getVassalsOf(next, proposerId).length);
+    const puppetNation: Nation = {
+      id: puppetId,
+      name: puppetName,
+      color: puppetColor,
+      flag: { kind: 'niemela', id: firstStat?.regionFlagId ?? firstStat?.countryIso2 ?? 'UN', name: puppetName },
+      government: 'republic',
+      motto: `Treaty Puppet of ${p.name}`,
+      traits: [],
+      capitalId: puppetIds[0],
+      treasury: 140,
+      manpower: 90,
+      techLevel: Math.max(1, p.techLevel - 1),
+      techBranches: { ...getTechBranches(p) },
+      stability: 78,
+      warExhaustion: 0,
+      nukes: 0,
+      reparations: [],
+      formedIds: [],
+      isPlayer: false,
+      isEliminated: false,
+      overlordId: proposerId,
+      tributeRate: 0.25,
+      loyalty: 75,
+      vassalStance: 'supportive',
+      syncColorWithOverlord: true,
+      allies: [],
+      atWarWith: [],
+      truces: {},
+      tradePacts: [proposerId],
+      militaryAccess: [proposerId],
+      relations: { [proposerId]: 70 },
+      aiPersonality: 'defensive',
+    };
+    next.nations[puppetId] = puppetNation;
+    ensureMilitaryAccess(next, proposerId, puppetId);
+    for (const id of puppetIds) {
+      transferProvincePeacefully(next, id, puppetId);
+      next.territories[id].unrest = 10;
+    }
+    parts.push(`created puppet ${puppetName}`);
+  }
+
+  if (goldDemand > 0) {
+    const pay = Math.min(t.treasury, goldDemand);
+    t.treasury -= pay;
+    p.treasury += pay;
+    parts.push(`${pay}g indemnity`);
+  }
+
+  if (terms.demandReparations) {
+    t.reparations = [...(t.reparations ?? []), { toNationId: proposerId, rate: 0.2, untilTurn: next.turn + 10 }];
+    parts.push('10-turn reparations (20%)');
+  }
+
+  if (terms.forceVassal) {
+    t.overlordId = proposerId;
+    t.tributeRate = 0.25;
+    t.loyalty = 55;
+    t.vassalStance = 'supportive';
+    t.allies = [];
+    ensureMilitaryAccess(next, proposerId, targetId);
+    for (const tv of getVassalsOf(next, targetId)) {
+      tv.overlordId = proposerId;
+      tv.loyalty = 65;
+      ensureMilitaryAccess(next, proposerId, tv.id);
+    }
+    parts.push('forced vassalization');
+  }
+
+  const summary =
+    parts.length > 0
+      ? `Peace Treaty Signed: ${p.name} imposed (${parts.join(', ')}) on ${t.name}.`
+      : `${p.name} and ${t.name} signed a White Peace (6-turn truce).`;
+  addEvent(next, 'peace', summary, [proposerId, targetId]);
+  return { state: checkVictory(next), accepted: true, summary };
 }
 
 export function relocateCapital(state: GameState, nationId: string, territoryId: string): GameState {
@@ -1436,14 +2025,38 @@ export function signTradePact(state: GameState, actorId: string, targetId: strin
 
 // --- TURN RESOLUTION ---
 
-function computeAttackPower(nation: Nation, troops: number, isSea: boolean, fromTerritoryId: string): number {
+function computeAttackPower(
+  nation: Nation,
+  troops: number,
+  isSea: boolean,
+  fromTerritoryId: string,
+  supplied = true,
+  armorCount = 0,
+  marineCount = 0,
+  targetTerritoryId?: string
+): number {
   const gov = GOVERNMENTS[nation.government];
   const terrain = WORLD_MAP.byId[fromTerritoryId]?.terrain ?? 'plains';
+  const targetTerrain = targetTerritoryId ? WORLD_MAP.byId[targetTerritoryId]?.terrain ?? 'plains' : terrain;
   const terrainAtk = TERRAIN_DEFS[terrain]?.attackMod ?? 0;
-  let mult = 1 + gov.attackMod + terrainAtk + (nation.techLevel - 1) * 0.1;
+  const branches = getTechBranches(nation);
+  let mult = 1 + gov.attackMod + terrainAtk + (nation.techLevel - 1) * 0.08 + (branches.land - 1) * 0.08;
   if (nation.traits.includes('iron_discipline')) mult += 0.12;
-  if (isSea && !nation.traits.includes('maritime_hegemony')) mult -= 0.1;
-  return troops * Math.max(0.5, mult);
+  if (armorCount > 0) {
+    const ratio = Math.min(1, armorCount / Math.max(1, troops));
+    const armorFactor = targetTerrain === 'plains' || targetTerrain === 'desert' ? 1.8 : 0.9;
+    mult += Math.min(0.45, ratio * armorFactor);
+  }
+  if (isSea) {
+    const marineRatio = Math.min(1, marineCount / Math.max(1, troops));
+    if (marineRatio > 0) {
+      mult += marineRatio * 0.25;
+    } else if (!nation.traits.includes('maritime_hegemony')) {
+      mult -= 0.1;
+    }
+  }
+  if (!supplied) mult *= 0.75;
+  return troops * Math.max(0.4, mult);
 }
 
 function computeDefensePower(
@@ -1451,15 +2064,18 @@ function computeDefensePower(
   troops: number,
   fortLevel: number,
   isCapital: boolean,
-  territoryId: string
+  territoryId: string,
+  supplied = true
 ): number {
   const gov = GOVERNMENTS[nation.government];
   const terrain = WORLD_MAP.byId[territoryId]?.terrain ?? 'plains';
   const terrainDef = TERRAIN_DEFS[terrain]?.defenseMod ?? 0;
-  let mult = 1 + gov.defenseMod + terrainDef + (nation.techLevel - 1) * 0.1 + fortLevel * 0.22;
+  const branches = getTechBranches(nation);
+  let mult = 1 + gov.defenseMod + terrainDef + (nation.techLevel - 1) * 0.08 + (branches.land - 1) * 0.08 + fortLevel * 0.22;
   if (isCapital) mult += 0.15;
   if (nation.traits.includes('fortress_mentality')) mult += 0.18;
-  return troops * Math.max(0.6, mult);
+  if (!supplied) mult *= 0.7;
+  return troops * Math.max(0.45, mult);
 }
 
 function checkVictory(state: GameState): GameState {
@@ -1475,14 +2091,16 @@ function checkVictory(state: GameState): GameState {
 }
 
 function computeNavalPower(nation: Nation, ships: number): number {
-  let mult = 1 + (nation.techLevel - 1) * 0.12;
+  const branches = getTechBranches(nation);
+  let mult = 1 + (nation.techLevel - 1) * 0.08 + (branches.naval - 1) * 0.12;
   if (nation.traits.includes('maritime_hegemony')) mult += 0.25;
   if (nation.traits.includes('iron_discipline')) mult += 0.08;
   return ships * mult;
 }
 
 function computeAirPower(nation: Nation, squadrons: number): number {
-  let mult = 1 + (nation.techLevel - 1) * 0.14;
+  const branches = getTechBranches(nation);
+  let mult = 1 + (nation.techLevel - 1) * 0.08 + (branches.air - 1) * 0.14;
   if (nation.traits.includes('industrial_engine')) mult += 0.15;
   return squadrons * mult;
 }
@@ -1492,13 +2110,65 @@ export function resolveTurn(state: GameState): GameState {
   next.lastTurnBattles = [];
   next.lastTurnNavalBattles = [];
   next.lastTurnAirBattles = [];
+  next.lastTurnNukes = [];
   // Prune stale incoming diplomatic offers older than 4 turns
   next.incomingOffers = (next.incomingOffers ?? []).filter(
     (off) => next.turn - off.turn <= 4 && next.nations[off.fromId] && !next.nations[off.fromId].isEliminated
   );
 
+  // 0. Rally Point Auto-March (moves rear garrisons toward player/nation rally point)
+  for (const nation of Object.values(next.nations)) {
+    if (nation.isEliminated || !nation.rallyPointId) continue;
+    const rallyId = nation.rallyPointId;
+    if (next.territories[rallyId]?.ownerId !== nation.id) {
+      nation.rallyPointId = null;
+      continue;
+    }
+    const hops = getTechBranches(nation).industry >= 2 ? 2 : 1;
+    const autoIds = Object.values(next.territories)
+      .filter((t) => t.ownerId === nation.id && t.id !== rallyId && t.autoMarchToRally && t.troops > 2)
+      .map((t) => t.id);
+
+    for (const srcId of autoIds) {
+      let curId = srcId;
+      for (let h = 0; h < hops; h++) {
+        if (curId === rallyId) break;
+        const curT = next.territories[curId];
+        if (!curT || curT.ownerId !== nation.id || curT.troops <= 2) break;
+        const stepId = findNextStepToward(next, nation.id, curId, rallyId);
+        if (!stepId) break;
+        const moveTroops = curT.troops - 2;
+        const ratio = moveTroops / Math.max(1, curT.troops);
+        const moveArmor = Math.min(curT.armor ?? 0, Math.round((curT.armor ?? 0) * ratio));
+        const moveMarines = Math.min(curT.marines ?? 0, Math.round((curT.marines ?? 0) * ratio));
+        curT.troops -= moveTroops;
+        curT.armor = Math.max(0, (curT.armor ?? 0) - moveArmor);
+        curT.marines = Math.max(0, (curT.marines ?? 0) - moveMarines);
+
+        const stepT = next.territories[stepId];
+        if (stepT.ownerId === nation.id) {
+          stepT.troops += moveTroops;
+          stepT.armor = (stepT.armor ?? 0) + moveArmor;
+          stepT.marines = (stepT.marines ?? 0) + moveMarines;
+          curId = stepId;
+        } else {
+          if (!stepT.stationedArmies) stepT.stationedArmies = {};
+          stepT.stationedArmies[nation.id] = (stepT.stationedArmies[nation.id] ?? 0) + moveTroops;
+          break;
+        }
+      }
+    }
+  }
+
   // 1. AI decisions
   const ai = computeAiDecisions(next);
+
+  for (const sup of ai.suppressUnrest) {
+    next = suppressRebels(next, sup.territoryId);
+  }
+  for (const bu of ai.branchUpgrades) {
+    next = upgradeTechBranch(next, bu.nationId, bu.branch);
+  }
 
   for (const sb of ai.shipBuilds) {
     const n = next.nations[next.territories[sb.territoryId]?.ownerId ?? ''];
@@ -1617,6 +2287,9 @@ export function resolveTurn(state: GameState): GameState {
     }
   }
 
+  // Compute Supply Map once before combat resolution
+  const preSupply = computeSupplyMap(next);
+
   // 2-air. Resolve Aviation & Air Missions BEFORE ground combat so CAS boosts ground battles
   const allAirOrders: PendingAirOrder[] = [...(next.pendingAirOrders ?? []), ...ai.airOrders];
   next.pendingAirOrders = [];
@@ -1695,6 +2368,7 @@ export function resolveTurn(state: GameState): GameState {
       const bSurv = !aWon ? Math.max(1, Math.round(grpB.count * (1 - ratio * 0.55))) : Math.max(0, Math.round(grpB.count * 0.35));
 
       airSupController.set(toId, { nationId: aWon ? idA : idB, count: aWon ? aSurv : bSurv });
+      adjustWarScore(next, aWon ? idA : idB, aWon ? idB : idA, 4);
       if (grpA.sources[0]) returnAirPool.push({ fromId: grpA.sources[0].fromId, nationId: idA, count: aSurv });
       if (grpB.sources[0]) returnAirPool.push({ fromId: grpB.sources[0].fromId, nationId: idB, count: bSurv });
 
@@ -2020,16 +2694,36 @@ export function resolveTurn(state: GameState): GameState {
     if (!attacker.atWarWith.includes(defender.id)) continue;
 
     let totalTroopsSent = 0;
+    let totalArmorSent = 0;
+    let totalMarinesSent = 0;
     let totalAtkPower = 0;
     const contributors: { fromId: string; sent: number }[] = [];
 
     for (const ord of grp) {
       const fromT = next.territories[ord.fromId];
       if (!fromT) continue;
+      const beforeTroops = Math.max(1, fromT.troops);
       const sendCount = deductSourceTroops(fromT, attackerId, ord.troops);
       if (sendCount <= 0) continue;
+      const frac = Math.min(1, sendCount / beforeTroops);
+      const sentArmor = fromT.ownerId === attackerId ? Math.min(fromT.armor ?? 0, Math.round((fromT.armor ?? 0) * frac)) : 0;
+      const sentMarines = fromT.ownerId === attackerId ? Math.min(fromT.marines ?? 0, Math.round((fromT.marines ?? 0) * frac)) : 0;
+      if (sentArmor > 0) fromT.armor = Math.max(0, (fromT.armor ?? 0) - sentArmor);
+      if (sentMarines > 0) fromT.marines = Math.max(0, (fromT.marines ?? 0) - sentMarines);
       totalTroopsSent += sendCount;
-      totalAtkPower += computeAttackPower(attacker, sendCount, ord.isSeaCrossing, ord.fromId);
+      totalArmorSent += sentArmor;
+      totalMarinesSent += sentMarines;
+      const atkSupplied = preSupply[ord.fromId] ?? true;
+      totalAtkPower += computeAttackPower(
+        attacker,
+        sendCount,
+        ord.isSeaCrossing,
+        ord.fromId,
+        atkSupplied,
+        sentArmor,
+        sentMarines,
+        toId
+      );
       contributors.push({ fromId: ord.fromId, sent: sendCount });
     }
 
@@ -2041,8 +2735,10 @@ export function resolveTurn(state: GameState): GameState {
     totalAtkPower *= atkCasBonus;
 
     const initialDefTroops = toT.troops;
+    const defSupplied = preSupply[toId] ?? true;
     const defPower =
-      computeDefensePower(defender, initialDefTroops, toT.fortLevel, defender.capitalId === toId, toId) * defCasBonus;
+      computeDefensePower(defender, initialDefTroops, toT.fortLevel, defender.capitalId === toId, toId, defSupplied) *
+      defCasBonus;
     const won = totalAtkPower > defPower;
 
     for (const c of contributors) {
@@ -2062,12 +2758,18 @@ export function resolveTurn(state: GameState): GameState {
     const tName = WORLD_MAP.byId[toId]?.name ?? toId;
 
     if (won) {
+      const wasCapital = defender.capitalId === toId;
       const ratio = defPower / Math.max(1, totalAtkPower);
       const survivors = Math.max(2, Math.round(totalTroopsSent * (1 - ratio * 0.72)));
       evacuateCapturedAircraft(next, toId, oldOwnerId, 0.5);
       toT.ownerId = attacker.id;
       toT.troops = survivors;
+      toT.armor = Math.min(survivors, Math.round(totalArmorSent * (1 - ratio * 0.5)));
+      toT.marines = Math.min(survivors, Math.round(totalMarinesSent * (1 - ratio * 0.5)));
       toT.fortLevel = Math.max(0, toT.fortLevel - 1);
+      toT.unrest = Math.min(100, (toT.unrest ?? 0) + 38);
+      toT.autoMarchToRally = false;
+      adjustWarScore(next, attacker.id, oldOwnerId, wasCapital ? 22 : 8);
 
       if (attacker.isPlayer || defender.isPlayer) {
         addEvent(
@@ -2096,6 +2798,7 @@ export function resolveTurn(state: GameState): GameState {
     } else {
       const ratio = totalAtkPower / Math.max(1, defPower);
       toT.troops = Math.max(1, Math.round(toT.troops * (1 - ratio * 0.65)));
+      adjustWarScore(next, oldOwnerId, attacker.id, 3);
       if (attacker.isPlayer || defender.isPlayer) {
         addEvent(
           next,
@@ -2273,11 +2976,12 @@ export function resolveTurn(state: GameState): GameState {
 
       if (chWins) {
         const survivingShips = Math.max(1, Math.round(grp.ships * (1 - ratio * 0.65)));
-        const survivingTroops = Math.min(grp.embarkedTroops, survivingShips * SHIP_TRANSPORT_CAPACITY);
+        const survivingTroops = Math.min(grp.embarkedTroops, survivingShips * getShipTransportCapacity(chNation));
         const loserName = defNation.name;
         const loserId = occupant.ownerId;
         occupant = { ownerId: challengerId, ships: survivingShips, embarkedTroops: survivingTroops };
         next.seaZones[toId] = occupant;
+        adjustWarScore(next, challengerId, loserId, 4);
 
         if (chNation.isPlayer || defNation.isPlayer) {
           addEvent(
@@ -2290,7 +2994,8 @@ export function resolveTurn(state: GameState): GameState {
       } else {
         const survivingShips = Math.max(1, Math.round(occupant.ships * (1 - ratio * 0.65)));
         occupant.ships = survivingShips;
-        occupant.embarkedTroops = Math.min(occupant.embarkedTroops, survivingShips * SHIP_TRANSPORT_CAPACITY);
+        occupant.embarkedTroops = Math.min(occupant.embarkedTroops, survivingShips * getShipTransportCapacity(defNation));
+        adjustWarScore(next, occupant.ownerId, challengerId, 4);
 
         if (chNation.isPlayer || defNation.isPlayer) {
           addEvent(
@@ -2355,11 +3060,15 @@ export function resolveTurn(state: GameState): GameState {
     const initialDef = toT.troops;
 
     if (won) {
+      const wasCap = defender.capitalId === ord.toId;
       const ratio = defPower / Math.max(1, atkPower);
       evacuateCapturedAircraft(next, ord.toId, oldOwnerId, 0.5);
       toT.ownerId = attacker.id;
       toT.troops = Math.max(2, Math.round(sendTroops * (1 - ratio * 0.72)));
       toT.fortLevel = Math.max(0, toT.fortLevel - 1);
+      toT.unrest = Math.min(100, (toT.unrest ?? 0) + 38);
+      toT.autoMarchToRally = false;
+      adjustWarScore(next, attacker.id, oldOwnerId, wasCap ? 22 : 8);
 
       if (attacker.isPlayer || defender.isPlayer) {
         addEvent(
@@ -2400,7 +3109,29 @@ export function resolveTurn(state: GameState): GameState {
     }
   }
 
-  // 3. Economy, manpower, natural garrison & vassal loyalty drift (O(P) ownership index)
+  // 2d. Post-Combat Supply Attrition
+  const postSupply = computeSupplyMap(next);
+  let playerUnsuppliedCount = 0;
+  for (const t of Object.values(next.territories)) {
+    if (!t.ownerId || postSupply[t.id]) continue;
+    const owner = next.nations[t.ownerId];
+    if (!owner || owner.isEliminated) continue;
+    const attrRate = getTechBranches(owner).land >= 4 ? 0.06 : 0.12;
+    const loss = Math.floor(t.troops * attrRate);
+    if (loss > 0) t.troops = Math.max(1, t.troops - loss);
+    t.unrest = Math.min(100, (t.unrest ?? 0) + 6);
+    if (owner.isPlayer) playerUnsuppliedCount++;
+  }
+  if (playerUnsuppliedCount > 0) {
+    addEvent(
+      next,
+      'system',
+      `Supply Alert: ${playerUnsuppliedCount} of your province${playerUnsuppliedCount > 1 ? 's are' : ' is'} encircled / cut off and suffering attrition!`,
+      [next.playerNationId]
+    );
+  }
+
+  // 3. Economy, reparations, war exhaustion, stability, unrest & vassal loyalty drift (O(P) ownership index)
   const ownershipIndex = buildOwnershipIndex(next);
   for (const nation of Object.values(next.nations)) {
     if (nation.isEliminated) continue;
@@ -2413,14 +3144,45 @@ export function resolveTurn(state: GameState): GameState {
       continue;
     }
 
+    // Expire old reparations
+    if (nation.reparations && nation.reparations.length > 0) {
+      nation.reparations = nation.reparations.filter((r) => r.untilTurn >= next.turn);
+    }
+
     const econ = getNationEconomy(next, nation.id, ownershipIndex);
     nation.treasury = Math.max(0, nation.treasury + econ.netIncome);
     nation.manpower = Math.min(2400, nation.manpower + econ.manpowerGain);
+
+    // War exhaustion & stability drift
+    const curWE = nation.warExhaustion ?? 0;
+    if (nation.atWarWith.length > 0) {
+      nation.warExhaustion = Math.min(100, curWE + (nation.traits.includes('iron_discipline') ? 2 : 3));
+    } else {
+      nation.warExhaustion = Math.max(0, curWE - 5);
+    }
+    if ((nation.warExhaustion ?? 0) >= 40) {
+      const stabDrop = (nation.warExhaustion ?? 0) >= 75 ? 3 : (nation.warExhaustion ?? 0) >= 55 ? 2 : 1;
+      nation.stability = Math.max(5, nation.stability - stabDrop);
+    } else if (nation.atWarWith.length === 0) {
+      nation.stability = Math.min(100, nation.stability + 2);
+    }
 
     // Slight passive garrison reinforcement in capital if treasury healthy
     if (nation.capitalId && next.territories[nation.capitalId] && nation.manpower >= 4) {
       next.territories[nation.capitalId].troops += 2;
       nation.manpower -= 2;
+    }
+
+    // Province unrest drift
+    for (const t of owned) {
+      let drift = 0;
+      if (t.coreNationId && t.coreNationId !== nation.id) drift += 3;
+      if (nation.stability < 50) drift += Math.round((50 - nation.stability) * 0.12);
+      if ((nation.warExhaustion ?? 0) >= 50) drift += 2;
+      drift -= Math.min(10, Math.floor(t.troops / 4));
+      if (t.fortLevel > 0) drift -= 3;
+      if (nation.stability >= 75 && (!t.coreNationId || t.coreNationId === nation.id)) drift -= 3;
+      t.unrest = Math.max(0, Math.min(100, (t.unrest ?? 0) + drift));
     }
 
     // Vassal loyalty calculation
@@ -2449,6 +3211,231 @@ export function resolveTurn(state: GameState): GameState {
     }
   }
 
+  // 3b. Separatist Rebellions (unrest >= 85)
+  const rebelliousRoots = Object.values(next.territories).filter((t) => {
+    if (!t.ownerId || (t.unrest ?? 0) < 85) return false;
+    const owner = next.nations[t.ownerId];
+    if (!owner || owner.isEliminated || owner.capitalId === t.id) return false;
+    return (ownershipIndex.get(t.ownerId)?.length ?? 0) > 1;
+  });
+
+  const handledRebelIds = new Set<string>();
+  for (const root of rebelliousRoots) {
+    if (handledRebelIds.has(root.id) || !root.ownerId) continue;
+    const oldOwnerId = root.ownerId;
+    const oldOwner = next.nations[oldOwnerId];
+    if (!oldOwner || oldOwner.isEliminated) continue;
+
+    const cluster = [root];
+    handledRebelIds.add(root.id);
+    for (const nid of getAllNeighbors(root.id)) {
+      if (cluster.length >= 3) break;
+      const nt = next.territories[nid];
+      if (!nt || handledRebelIds.has(nid) || nt.ownerId !== oldOwnerId) continue;
+      if (oldOwner.capitalId === nid || (nt.unrest ?? 0) < 55) continue;
+      cluster.push(nt);
+      handledRebelIds.add(nid);
+    }
+
+    const staticRoot = WORLD_MAP.byId[root.id];
+    const sumEcon = cluster.reduce((acc, c) => acc + c.economy, 0);
+    const coreId = root.coreNationId;
+    let rebelId: string;
+
+    if (coreId && coreId !== oldOwnerId && next.nations[coreId]?.isEliminated) {
+      rebelId = coreId;
+      const revived = next.nations[rebelId];
+      revived.isEliminated = false;
+      revived.overlordId = null;
+      revived.capitalId = root.id;
+      revived.stability = 80;
+      revived.warExhaustion = 0;
+      revived.treasury = Math.max(revived.treasury, 180);
+      revived.manpower = Math.max(revived.manpower, 110);
+    } else {
+      rebelId = `REB_${next.turn}_${root.id}`.toUpperCase();
+      if (next.nations[rebelId]) continue;
+      const rebelName = staticRoot?.name ? `Free ${staticRoot.name}` : `Rebels of ${staticRoot?.countryName ?? 'Province'}`;
+      const hueShift = (root.id.charCodeAt(0) * 47 + next.turn * 29) % 360;
+      const rebelColor = `hsl(${hueShift}, 65%, 45%)`;
+      next.nations[rebelId] = {
+        id: rebelId,
+        name: rebelName,
+        color: rebelColor,
+        flag: {
+          kind: 'niemela',
+          id: staticRoot?.regionFlagId ?? staticRoot?.countryIso2 ?? 'UN',
+          name: rebelName,
+        },
+        government: 'republic',
+        motto: 'Liberty or Death',
+        traits: [],
+        capitalId: root.id,
+        treasury: 160,
+        manpower: 100,
+        techLevel: Math.max(1, oldOwner.techLevel - 1),
+        techBranches: { ...getTechBranches(oldOwner) },
+        stability: 80,
+        warExhaustion: 0,
+        nukes: 0,
+        reparations: [],
+        formedIds: [],
+        isPlayer: false,
+        isEliminated: false,
+        overlordId: null,
+        tributeRate: 0.25,
+        loyalty: 75,
+        vassalStance: 'supportive',
+        syncColorWithOverlord: false,
+        allies: [],
+        atWarWith: [],
+        truces: {},
+        tradePacts: [],
+        militaryAccess: [],
+        relations: {},
+        aiPersonality: 'defensive',
+      };
+    }
+
+    const perGarrison = Math.max(12, Math.round((sumEcon * 2.2) / cluster.length));
+    for (const c of cluster) {
+      c.ownerId = rebelId;
+      c.unrest = 0;
+      c.troops = perGarrison;
+      c.autoMarchToRally = false;
+    }
+
+    next = declareWar(next, rebelId, oldOwnerId, true);
+    addEvent(
+      next,
+      'rebellion',
+      `UPRISING! ${next.nations[rebelId].name} rose in rebellion against ${oldOwner.name} (${cluster.length} province${cluster.length > 1 ? 's' : ''})!`,
+      [rebelId, oldOwnerId],
+      root.id
+    );
+  }
+
+  // 3c. Civil Wars (large, exhausted, unstable empires)
+  for (const nation of Object.values(next.nations)) {
+    if (nation.isEliminated || nation.overlordId) continue;
+    const owned = Object.values(next.territories).filter((t) => t.ownerId === nation.id);
+    if (owned.length < 6) continue;
+    if (nation.stability > 22 || (nation.warExhaustion ?? 0) < 55) continue;
+    if (next.turn - (nation.lastCivilWarTurn ?? -99) < 10) continue;
+    if (Math.random() >= 0.2) continue;
+
+    const nonCap = owned.filter((t) => t.id !== nation.capitalId);
+    if (nonCap.length < 2) continue;
+    const seed = nonCap[Math.floor(Math.random() * nonCap.length)];
+    const targetSize = Math.max(2, Math.floor(owned.length * 0.3));
+    const cwProvs = [seed];
+    const cwSet = new Set<string>([seed.id]);
+    for (let i = 0; i < cwProvs.length && cwProvs.length < targetSize; i++) {
+      for (const nid of getAllNeighbors(cwProvs[i].id)) {
+        if (cwProvs.length >= targetSize || cwSet.has(nid)) continue;
+        const nt = next.territories[nid];
+        if (nt && nt.ownerId === nation.id && nt.id !== nation.capitalId) {
+          cwSet.add(nid);
+          cwProvs.push(nt);
+        }
+      }
+    }
+
+    const cwId = `CW_${next.turn}_${nation.id}`.toUpperCase();
+    if (next.nations[cwId]) continue;
+    const cwName = nation.government === 'republic' ? `Free ${nation.name}` : `Revolutionary ${nation.name}`;
+    next.nations[cwId] = {
+      ...nation,
+      id: cwId,
+      name: cwName,
+      color: deriveVassalColor(nation.color, 2),
+      flag: {
+        kind: 'custom',
+        name: cwName,
+        config: {
+          layout: 'horizontal-tricolor',
+          primaryColor: '#b91c1c',
+          secondaryColor: '#f8fafc',
+          tertiaryColor: '#1e293b',
+          emblem: 'star',
+          emblemColor: '#fbbf24',
+          emblemScale: 1.0,
+        },
+      },
+      capitalId: seed.id,
+      treasury: Math.round(nation.treasury * 0.35),
+      manpower: Math.round(nation.manpower * 0.4),
+      stability: 75,
+      warExhaustion: 15,
+      nukes: 0,
+      reparations: [],
+      formedIds: [],
+      isPlayer: false,
+      allies: [],
+      atWarWith: [],
+      truces: {},
+      tradePacts: [],
+      militaryAccess: [],
+      relations: {},
+      aiPersonality: 'expansionist',
+    };
+    for (const cp of cwProvs) {
+      cp.ownerId = cwId;
+      cp.unrest = 0;
+      cp.autoMarchToRally = false;
+      cp.troops = Math.max(8, cp.troops);
+    }
+    nation.lastCivilWarTurn = next.turn;
+    nation.stability = 45;
+    next = declareWar(next, cwId, nation.id, true);
+    addEvent(
+      next,
+      'rebellion',
+      `CIVIL WAR! ${cwName} broke away from ${nation.name} with ${cwProvs.length} provinces!`,
+      [cwId, nation.id],
+      seed.id
+    );
+  }
+
   next.turn += 1;
+
+  // 4. Record delta history snapshot for Timelapse & World Ledger Graphs
+  const history = next.history ?? [];
+  const prevOwners = reconstructOwnersAtTurn(history, history.length - 1, WORLD_MAP.territories.length);
+  const changes: [number, string | null][] = [];
+  const allStats: Record<string, { provinces: number; troops: number; economy: number }> = {};
+
+  for (let i = 0; i < WORLD_MAP.territories.length; i++) {
+    const tid = WORLD_MAP.territories[i].id;
+    const ts = next.territories[tid];
+    const oid = ts?.ownerId ?? null;
+    if (oid !== prevOwners[i]) {
+      changes.push([i, oid]);
+    }
+    if (oid) {
+      const s = allStats[oid] ?? { provinces: 0, troops: 0, economy: 0 };
+      s.provinces += 1;
+      s.troops += ts.troops;
+      s.economy += ts.economy;
+      allStats[oid] = s;
+    }
+  }
+  const topEntries = Object.entries(allStats)
+    .sort((a, b) => b[1].provinces - a[1].provinces)
+    .slice(0, 12);
+  const snapStats: TurnHistoryEntry['stats'] = {};
+  for (const [nid, st] of topEntries) snapStats[nid] = st;
+  if (allStats[next.playerNationId]) snapStats[next.playerNationId] = allStats[next.playerNationId];
+
+  next.history = [
+    ...history,
+    {
+      turn: next.turn,
+      date: formatGameDate(next.startYear, next.turn, next.monthsPerTurn),
+      changes,
+      stats: snapStats,
+    },
+  ];
+
   return checkVictory(next);
 }

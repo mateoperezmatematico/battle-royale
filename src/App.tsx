@@ -11,13 +11,13 @@ import {
   type Nation,
   type NationCustomizationPatch,
   type ScenarioDef,
-  type SeaZoneState,
 } from './types/game';
 import { deriveVassalColor, instantiateScenario } from './data/scenarios';
 import {
   annexVassal,
   breakAlliance,
   buildAircraft,
+  buildNuke,
   buildStructure,
   cancelAirOrder,
   cancelOrder,
@@ -27,32 +27,44 @@ import {
   declareIndependence,
   declareWar,
   demandVassalization,
+  enableAllRearAutoMarch,
   formAlliance,
+  formNation,
+  fundRebels,
   grantTerritoryToVassal,
   improveRelations,
+  launchNuke,
   liberateVassal,
   offerToBecomeVassal,
   placateVassal,
   proposeMilitaryAccess,
-  proposePeace,
+  proposePeaceConference,
   proposeRegionExchange,
   queueAirOrder,
   queueNavalOrder,
   queueOrder,
+  recruitSpecialUnit,
   recruitTroops,
   releaseVassal,
   relocateCapital,
   resolveTurn,
   respondToDiplomaticOffer,
   revokeMilitaryAccess,
+  sendUltimatum,
+  setObserverMode,
+  setRallyPoint,
   setVassalStance,
   setVassalTribute,
   signTradePact,
   subsidizeVassal,
+  subvertVassal,
+  suppressRebels,
   switchPlayerNation,
+  toggleProvinceAutoMarch,
   updateNationCustomization,
-  upgradeTech,
+  upgradeTechBranch,
 } from './engine/gameEngine';
+import { hasAnySave, loadLegacySave, normalizeLoadedGameState } from './services/saveService';
 import { getNationTerritories } from './engine/selectors';
 import { ScenarioLobby } from './components/ScenarioLobby';
 import { WorldMap } from './components/WorldMap';
@@ -67,59 +79,19 @@ import { SwitchNationModal } from './components/SwitchNationModal';
 import { DiplomacyWarModal } from './components/DiplomacyWarModal';
 import { DiplomaticInboxModal } from './components/DiplomaticInboxModal';
 import { RegionExchangeModal } from './components/RegionExchangeModal';
+import { TechDecisionsModal } from './components/TechDecisionsModal';
+import { SaveLoadModal } from './components/SaveLoadModal';
+import { TimelapseModal } from './components/TimelapseModal';
+import { WorldLedgerModal } from './components/WorldLedgerModal';
 import { SeaZonePanel } from './components/SeaZonePanel';
 import { FlagImage } from './components/FlagImage';
 import { DEFAULT_MAP_DISPLAY_SETTINGS } from './components/MapSettingsPopover';
 
-const SAVE_STORAGE_KEY = 'sovereign_campaign_save_v3';
 const MAP_DISPLAY_STORAGE_KEY = 'sovereign_map_display_v1';
-
-function normalizeLoadedGameState(parsed: GameState): GameState {
-  const nations: GameState['nations'] = {};
-  for (const [nid, n] of Object.entries(parsed.nations ?? {})) {
-    nations[nid] = {
-      ...n,
-      militaryAccess: n.militaryAccess ?? [],
-    };
-  }
-  const seaZones: Record<string, SeaZoneState | null> = {};
-  for (const [szId, raw] of Object.entries((parsed.seaZones ?? {}) as Record<string, unknown>)) {
-    if (!raw || typeof raw !== 'object') {
-      seaZones[szId] = null;
-    } else if ('ownerId' in raw && 'ships' in raw) {
-      seaZones[szId] = raw as SeaZoneState;
-    } else {
-      // Legacy multi-fleet map -> keep largest fleet
-      let best: SeaZoneState | null = null;
-      for (const [ownerId, stack] of Object.entries(raw as Record<string, { ships?: number; embarkedTroops?: number }>)) {
-        if (stack && (stack.ships ?? 0) > (best?.ships ?? 0)) {
-          best = { ownerId, ships: stack.ships ?? 0, embarkedTroops: stack.embarkedTroops ?? 0 };
-        }
-      }
-      seaZones[szId] = best;
-    }
-  }
-  return {
-    ...parsed,
-    nations,
-    seaZones,
-    pendingNavalOrders: parsed.pendingNavalOrders ?? [],
-    lastTurnNavalBattles: parsed.lastTurnNavalBattles ?? [],
-    pendingAirOrders: parsed.pendingAirOrders ?? [],
-    lastTurnAirBattles: parsed.lastTurnAirBattles ?? [],
-    incomingOffers: parsed.incomingOffers ?? [],
-  };
-}
 
 export function App() {
   const [gameState, setGameState] = useState<GameState | null>(null);
-  const [hasSavedGame, setHasSavedGame] = useState<boolean>(() => {
-    try {
-      return Boolean(localStorage.getItem(SAVE_STORAGE_KEY));
-    } catch {
-      return false;
-    }
-  });
+  const [hasSavedGame, setHasSavedGame] = useState<boolean>(() => hasAnySave());
 
   const [selectedTerritoryId, setSelectedTerritoryId] = useState<string | null>(null);
   const [selectedSeaZoneId, setSelectedSeaZoneId] = useState<string | null>(null);
@@ -140,6 +112,7 @@ export function App() {
     return DEFAULT_MAP_DISPLAY_SETTINGS;
   });
   const [autoPlay, setAutoPlay] = useState(false);
+  const [autoPlaySpeed, setAutoPlaySpeed] = useState<1 | 5 | 10>(1);
 
   const handleChangeDisplaySettings = useCallback((next: MapDisplaySettings) => {
     setDisplaySettings(next);
@@ -162,6 +135,14 @@ export function App() {
   const [showSwitchNationModal, setShowSwitchNationModal] = useState(false);
   const [showWarModal, setShowWarModal] = useState(false);
   const [showInboxModal, setShowInboxModal] = useState(false);
+  const [techModalState, setTechModalState] = useState<{ open: boolean; tab: 'tech' | 'formables' | 'arsenal' }>({
+    open: false,
+    tab: 'tech',
+  });
+  const [showSaveLoadModal, setShowSaveLoadModal] = useState(false);
+  const [showLobbyLoadModal, setShowLobbyLoadModal] = useState(false);
+  const [showTimelapseModal, setShowTimelapseModal] = useState(false);
+  const [showLedgerModal, setShowLedgerModal] = useState(false);
 
   // Map Editor
   const [editorMode, setEditorMode] = useState(false);
@@ -184,47 +165,43 @@ export function App() {
     overrides: Record<string, NationCustomizationPatch>,
     difficulty: DifficultyLevel,
     openEditorImmediately = false,
-    unclaimedRest?: boolean
+    unclaimedRest?: boolean,
+    observerMode = false
   ) => {
     const initial = instantiateScenario(scenario, playerNationId, overrides, difficulty, {
       unclaimedRest,
     });
+    initial.observerMode = observerMode;
     setGameState(initial);
     const player = initial.nations[initial.playerNationId];
     setSelectedTerritoryId(player?.capitalId ?? null);
     setSelectedSeaZoneId(null);
     setTargetingFromId(null);
-    setAutoPlay(false);
+    setAutoPlay(observerMode);
     setEditorMode(openEditorImmediately);
     setPaintNationId(initial.playerNationId);
   };
 
-  const handleContinueSaved = () => {
-    try {
-      const raw = localStorage.getItem(SAVE_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as GameState;
-      const normalized = normalizeLoadedGameState(parsed);
+  const handleLoadGameState = useCallback(
+    (loaded: GameState, message?: string) => {
+      const normalized = normalizeLoadedGameState(loaded);
       setGameState(normalized);
+      setHasSavedGame(hasAnySave());
       setSelectedTerritoryId(normalized.nations[normalized.playerNationId]?.capitalId ?? null);
       setSelectedSeaZoneId(null);
+      setTargetingFromId(null);
       setPaintNationId(normalized.playerNationId);
       setEditorMode(false);
-      showToast('Loaded saved campaign.');
-    } catch {
-      showToast('Failed to load saved campaign.');
-    }
-  };
+      setAutoPlay(false);
+      if (message) showToast(message);
+    },
+    [showToast]
+  );
 
-  const handleSaveGame = () => {
-    if (!gameState) return;
-    try {
-      localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(gameState));
-      setHasSavedGame(true);
-      showToast('Campaign saved locally.');
-    } catch {
-      showToast('Unable to write save to browser storage.');
-    }
+  const handleContinueSaved = () => {
+    const legacy = loadLegacySave();
+    if (legacy) handleLoadGameState(legacy, 'Loaded saved campaign.');
+    else setShowLobbyLoadModal(true);
   };
 
   const handleEndTurn = useCallback(() => {
@@ -233,14 +210,15 @@ export function App() {
     setAirTargeting(null);
   }, []);
 
-  // Auto-play timer
+  // Auto-play timer with variable speed
   useEffect(() => {
     if (!autoPlay || !gameState) return;
+    const intervalMs = autoPlaySpeed === 10 ? 80 : autoPlaySpeed === 5 ? 220 : 900;
     const id = setInterval(() => {
       handleEndTurn();
-    }, 1100);
+    }, intervalMs);
     return () => clearInterval(id);
-  }, [autoPlay, gameState, handleEndTurn]);
+  }, [autoPlay, autoPlaySpeed, gameState, handleEndTurn]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -258,6 +236,10 @@ export function App() {
         setShowSwitchNationModal(false);
         setShowWarModal(false);
         setShowInboxModal(false);
+        setTechModalState((s) => ({ ...s, open: false }));
+        setShowSaveLoadModal(false);
+        setShowTimelapseModal(false);
+        setShowLedgerModal(false);
       } else if (
         e.code === 'Space' &&
         !customizingNationId &&
@@ -267,6 +249,10 @@ export function App() {
         !showSwitchNationModal &&
         !showWarModal &&
         !showInboxModal &&
+        !techModalState.open &&
+        !showSaveLoadModal &&
+        !showTimelapseModal &&
+        !showLedgerModal &&
         !editorMode
       ) {
         e.preventDefault();
@@ -275,7 +261,22 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gameState, customizingNationId, peaceTargetId, exchangeTargetId, vassalModalOpts.open, showSwitchNationModal, showWarModal, showInboxModal, editorMode, handleEndTurn]);
+  }, [
+    gameState,
+    customizingNationId,
+    peaceTargetId,
+    exchangeTargetId,
+    vassalModalOpts.open,
+    showSwitchNationModal,
+    showWarModal,
+    showInboxModal,
+    techModalState.open,
+    showSaveLoadModal,
+    showTimelapseModal,
+    showLedgerModal,
+    editorMode,
+    handleEndTurn,
+  ]);
 
   const handleSwitchPlayerNation = useCallback(
     (newNationId: string) => {
@@ -511,11 +512,23 @@ export function App() {
 
   if (!gameState) {
     return (
-      <ScenarioLobby
-        hasSavedGame={hasSavedGame}
-        onContinueSaved={handleContinueSaved}
-        onStartScenario={handleStartScenario}
-      />
+      <>
+        <ScenarioLobby
+          hasSavedGame={hasSavedGame}
+          onContinueSaved={handleContinueSaved}
+          onOpenLoadModal={() => setShowLobbyLoadModal(true)}
+          onStartScenario={handleStartScenario}
+        />
+        {showLobbyLoadModal && (
+          <SaveLoadModal
+            mode="load"
+            gameState={null}
+            onLoadState={handleLoadGameState}
+            onNotify={showToast}
+            onClose={() => setShowLobbyLoadModal(false)}
+          />
+        )}
+      </>
     );
   }
 
@@ -564,7 +577,15 @@ export function App() {
         onOpenVassalManager={() => setVassalModalOpts({ open: true, createMode: false, preselectTerritory: null })}
         onOpenWarModal={() => setShowWarModal(true)}
         onOpenInbox={() => setShowInboxModal(true)}
-        onUpgradeTech={() => setGameState((prev) => (prev ? upgradeTech(prev, prev.playerNationId) : prev))}
+        onOpenTechModal={(tab = 'tech') => setTechModalState({ open: true, tab })}
+        onOpenLedger={() => setShowLedgerModal(true)}
+        onOpenTimelapse={() => setShowTimelapseModal(true)}
+        onToggleObserverMode={() => {
+          const nextVal = !gameState.observerMode;
+          setGameState((prev) => (prev ? setObserverMode(prev, nextVal) : prev));
+          setAutoPlay(nextVal);
+          showToast(nextVal ? 'Observer Mode ON — AI now controls every nation!' : 'Observer Mode OFF.');
+        }}
         onToggleEditorMode={() => {
           if (editorMode) {
             handleExitEditorMode();
@@ -575,9 +596,10 @@ export function App() {
           }
         }}
         onOpenSwitchNation={() => setShowSwitchNationModal(true)}
-        onSaveGame={handleSaveGame}
+        onOpenSaveLoad={() => setShowSaveLoadModal(true)}
         onReturnToLobby={() => {
           setAutoPlay(false);
+          setHasSavedGame(hasAnySave());
           setGameState(null);
         }}
       />
@@ -701,6 +723,44 @@ export function App() {
           onQueueNavalOrder={(ord) =>
             setGameState((prev) => (prev ? queueNavalOrder(prev, ord) : prev))
           }
+          onRecruitSpecial={(tid, kind, count) =>
+            setGameState((prev) => (prev ? recruitSpecialUnit(prev, tid, kind, count) : prev))
+          }
+          onSuppressRebels={(tid) => {
+            setGameState((prev) => (prev ? suppressRebels(prev, tid) : prev));
+            showToast('Unrest suppressed (-35%).');
+          }}
+          onSetRallyPoint={(tid) => {
+            setGameState((prev) => (prev ? setRallyPoint(prev, prev.playerNationId, tid) : prev));
+            showToast(tid ? 'Rally Point set!' : 'Rally Point cleared.');
+          }}
+          onToggleAutoMarch={(tid) =>
+            setGameState((prev) => (prev ? toggleProvinceAutoMarch(prev, tid) : prev))
+          }
+          onEnableAllRearAutoMarch={() => {
+            setGameState((prev) => (prev ? enableAllRearAutoMarch(prev, prev.playerNationId) : prev));
+            showToast('All rear garrisons set to Auto-March to Rally Point!');
+          }}
+          onSendUltimatum={(targetId, kind, territoryIds) => {
+            const res = sendUltimatum(gameState, player.id, targetId, kind, territoryIds);
+            setGameState(res.state);
+            showToast(res.reason);
+          }}
+          onFundRebels={(tid) => {
+            const res = fundRebels(gameState, player.id, tid);
+            setGameState(res.state);
+            showToast(res.message);
+          }}
+          onSubvertVassal={(vassalId) => {
+            const res = subvertVassal(gameState, player.id, vassalId);
+            setGameState(res.state);
+            showToast(res.message);
+          }}
+          onLaunchNuke={(tid) => {
+            const res = launchNuke(gameState, player.id, tid);
+            setGameState(res.state);
+            showToast(res.message);
+          }}
         />
       )}
 
@@ -735,6 +795,9 @@ export function App() {
             (gameState.pendingAirOrders?.length ?? 0)
           }
           autoPlay={autoPlay}
+          autoPlaySpeed={autoPlaySpeed}
+          observerMode={gameState.observerMode}
+          onChangeAutoPlaySpeed={setAutoPlaySpeed}
           onToggleAutoPlay={() => setAutoPlay((v) => !v)}
           onEndTurn={handleEndTurn}
           onFocusTerritory={(tid) => {
@@ -805,12 +868,72 @@ export function App() {
         <PeaceTreatyModal
           gameState={gameState}
           targetNationId={peaceTargetId}
-          onPropose={(mode) => {
-            const res = proposePeace(gameState, player.id, peaceTargetId, mode);
+          onProposeConference={(terms) => {
+            const res = proposePeaceConference(gameState, player.id, peaceTargetId, terms);
             setGameState(res.state);
             showToast(res.summary);
           }}
           onClose={() => setPeaceTargetId(null)}
+        />
+      )}
+
+      {techModalState.open && (
+        <TechDecisionsModal
+          gameState={gameState}
+          initialTab={techModalState.tab}
+          onUpgradeBranch={(branch) => {
+            setGameState((prev) => (prev ? upgradeTechBranch(prev, prev.playerNationId, branch) : prev));
+          }}
+          onFormNation={(formableId) => {
+            const res = formNation(gameState, player.id, formableId);
+            setGameState(res.state);
+            showToast(res.message);
+          }}
+          onBuildNuke={() => {
+            setGameState((prev) => (prev ? buildNuke(prev, prev.playerNationId) : prev));
+            showToast('Built 1 Nuclear Warhead!');
+          }}
+          onClose={() => setTechModalState((s) => ({ ...s, open: false }))}
+        />
+      )}
+
+      {showSaveLoadModal && (
+        <SaveLoadModal
+          mode="manage"
+          gameState={gameState}
+          onLoadState={handleLoadGameState}
+          onNotify={(msg) => {
+            setHasSavedGame(hasAnySave());
+            showToast(msg);
+          }}
+          onClose={() => setShowSaveLoadModal(false)}
+        />
+      )}
+
+      {showTimelapseModal && (
+        <TimelapseModal
+          gameState={gameState}
+          onClose={() => setShowTimelapseModal(false)}
+        />
+      )}
+
+      {showLedgerModal && (
+        <WorldLedgerModal
+          gameState={gameState}
+          onFocusNation={(nationId) => {
+            const target = gameState.nations[nationId];
+            const owned = getNationTerritories(gameState, nationId);
+            const focusId =
+              target?.capitalId && gameState.territories[target.capitalId]?.ownerId === nationId
+                ? target.capitalId
+                : owned[0]?.id ?? null;
+            if (focusId) {
+              setSelectedSeaZoneId(null);
+              setSelectedTerritoryId(focusId);
+              setFocusTrigger((prev) => ({ territoryId: focusId, nonce: (prev?.nonce ?? 0) + 1 }));
+            }
+          }}
+          onClose={() => setShowLedgerModal(false)}
         />
       )}
 

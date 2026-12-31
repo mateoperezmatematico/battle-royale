@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Anchor, Coins, Compass, Crosshair, Globe, Maximize2, Minus, Mountain, Plus, Shield, Swords } from 'lucide-react';
+import { Anchor, Coins, Compass, Crosshair, Flame, Globe, Maximize2, Minus, Mountain, Plus, Shield, Swords, Truck } from 'lucide-react';
 import type { AirMissionKind, FlagSpec, GameState, MapDisplaySettings, MapMode, PendingAirOrder, PendingNavalOrder } from '../types/game';
 import { MAP_HEIGHT, MAP_WIDTH, WORLD_MAP, getAllNeighbors, getSeaZoneNeighbors, isSeaCrossing } from '../data/worldMap';
 import { SHIP_TRANSPORT_CAPACITY } from '../engine/gameEngine';
 import { TERRAIN_DEFS, getAirRange, hasMilitaryAccess, isInAirRange } from '../engine/selectors';
+import { computeSupplyMap } from '../engine/supply';
 import { customFlagToDataUrl, getNiemelaFlagUrls } from '../services/flagService';
 import { FlagImage } from './FlagImage';
 import { MapSettingsPopover } from './MapSettingsPopover';
@@ -245,6 +246,8 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     }
     return map;
   }, [gameState.territories]);
+
+  const supplyMap = useMemo(() => computeSupplyMap(gameState), [gameState]);
 
   const nationBorderPath2D = useMemo(() => {
     const d = WORLD_MAP.buildNationBorderPath(ownerById);
@@ -550,7 +553,12 @@ export const WorldMap: React.FC<WorldMapProps> = ({
           fillStyle = '#3a4659';
         }
       } else if (tState && owner) {
-        if (mapMode === 'economy') {
+        if (mapMode === 'supply') {
+          fillStyle = supplyMap[t.id] ? '#10b981' : '#e11d48';
+        } else if (mapMode === 'unrest') {
+          const u = tState.unrest ?? 0;
+          fillStyle = u >= 70 ? '#dc2626' : u >= 40 ? '#f59e0b' : u >= 15 ? '#eab308' : '#10b981';
+        } else if (mapMode === 'economy') {
           const ratio = Math.min(1, tState.economy / 16);
           fillStyle = `rgb(${Math.round(18 + (1 - ratio) * 20)},${Math.round(65 + ratio * 155)},${Math.round(70 + ratio * 55)})`;
         } else if (mapMode === 'military') {
@@ -1142,6 +1150,55 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       }
     }
 
+    // 20. Supply Warning Dots (unsupplied player provinces)
+    if (player && mapMode === 'political') {
+      ctx.fillStyle = '#f43f5e';
+      for (const t of WORLD_MAP.territories) {
+        const ts = gameState.territories[t.id];
+        if (!ts || ts.ownerId !== player.id || supplyMap[t.id]) continue;
+        ctx.beginPath();
+        ctx.arc(t.centroid[0] - 10 * badgeScale, t.centroid[1] - 10 * badgeScale, 3.2 * badgeScale, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 21. Rally Point Beacon
+    if (player?.rallyPointId) {
+      const rp = WORLD_MAP.byId[player.rallyPointId];
+      if (rp) {
+        const [rx, ry] = rp.centroid;
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 2.0 / s;
+        ctx.beginPath();
+        ctx.arc(rx, ry, 11 * badgeScale, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(rx, ry, 16 * badgeScale, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(52, 211, 153, 0.5)';
+        ctx.stroke();
+      }
+    }
+
+    // 22. Nuclear Strike Blast Rings
+    for (const nk of gameState.lastTurnNukes ?? []) {
+      const nt = WORLD_MAP.byId[nk.toId];
+      if (!nt) continue;
+      const [nx, ny] = nt.centroid;
+      const grad = ctx.createRadialGradient(nx, ny, 2, nx, ny, 38 * badgeScale);
+      grad.addColorStop(0, 'rgba(254, 240, 138, 0.95)');
+      grad.addColorStop(0.4, 'rgba(249, 115, 22, 0.7)');
+      grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(nx, ny, 38 * badgeScale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2 / s;
+      ctx.beginPath();
+      ctx.arc(nx, ny, 20 * badgeScale, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
     ctx.restore();
   }, [
     size,
@@ -1150,6 +1207,7 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     baseScale,
     gameState,
     mapMode,
+    supplyMap,
     selectedTerritoryId,
     selectedSeaZoneId,
     targetingFromId,
@@ -1602,6 +1660,8 @@ export const WorldMap: React.FC<WorldMapProps> = ({
             { id: 'military' as MapMode, label: 'Military', icon: Swords },
             { id: 'economy' as MapMode, label: 'Economy', icon: Coins },
             { id: 'terrain' as MapMode, label: 'Terrain', icon: Mountain },
+            { id: 'supply' as MapMode, label: 'Supply', icon: Truck },
+            { id: 'unrest' as MapMode, label: 'Unrest', icon: Flame },
           ].map((m) => {
             const Icon = m.icon;
             const active = mapMode === m.id;

@@ -72,7 +72,40 @@ export type TraitId =
 export type VassalStance = 'aggressive' | 'defensive' | 'supportive';
 export type AiPersonality = 'expansionist' | 'balanced' | 'mercantile' | 'defensive';
 export type DifficultyLevel = 'relaxed' | 'balanced' | 'hard';
-export type MapMode = 'political' | 'diplomatic' | 'military' | 'economy' | 'terrain';
+export type MapMode = 'political' | 'diplomatic' | 'military' | 'economy' | 'terrain' | 'supply' | 'unrest';
+
+export type TechBranchId = 'land' | 'naval' | 'air' | 'industry';
+export type TechBranches = Record<TechBranchId, number>;
+
+export interface ReparationAgreement {
+  toNationId: string;
+  rate: number;
+  untilTurn: number;
+}
+
+export interface PeaceConferenceTerms {
+  annexTerritoryIds: string[];
+  liberateNationIds: string[];
+  puppetTerritoryIds: string[];
+  puppetName?: string;
+  demandReparations: boolean;
+  immediateGold: number;
+  forceVassal: boolean;
+}
+
+export interface TurnHistoryEntry {
+  turn: number;
+  date: string;
+  changes: [number, string | null][];
+  stats: Record<string, { provinces: number; troops: number; economy: number }>;
+}
+
+export interface NukeStrikeEffect {
+  id: string;
+  toId: string;
+  attackerId: string;
+  turn: number;
+}
 export type TerrainType = 'plains' | 'mountains' | 'forest' | 'desert' | 'tundra' | 'urban' | 'coastal';
 
 export interface MapDisplaySettings {
@@ -208,6 +241,12 @@ export interface TerritoryState {
   airbaseLevel?: number; // 0..3
   aircraft?: number; // stationed squadrons
   stationedArmies?: Record<string, number>; // foreign passing armies (military access / vassals)
+  unrest?: number; // 0..100
+  coreNationId?: string | null;
+  armor?: number;
+  marines?: number;
+  autoMarchToRally?: boolean;
+  lastRebelFundTurn?: number;
 }
 
 export interface Nation {
@@ -222,7 +261,14 @@ export interface Nation {
   treasury: number;
   manpower: number;
   techLevel: number;
+  techBranches?: TechBranches;
   stability: number; // 0..100
+  warExhaustion?: number; // 0..100
+  nukes?: number;
+  rallyPointId?: string | null;
+  reparations?: ReparationAgreement[];
+  formedIds?: string[];
+  lastCivilWarTurn?: number;
   isPlayer: boolean;
   isEliminated: boolean;
 
@@ -353,6 +399,10 @@ export interface GameState {
   pendingAirOrders?: PendingAirOrder[];
   lastTurnAirBattles?: AirBattleArrow[];
   incomingOffers?: DiplomaticOffer[];
+  observerMode?: boolean;
+  warScores?: Record<string, number>;
+  history?: TurnHistoryEntry[];
+  lastTurnNukes?: NukeStrikeEffect[];
   events: TurnEvent[];
   victoryAchieved: boolean;
   sandboxContinued: boolean;

@@ -1,24 +1,28 @@
 import React from 'react';
 import {
   ArrowLeftRight,
+  BarChart3,
   Bookmark,
   Coins,
   Crown,
+  Eye,
   FlaskConical,
+  History,
   Home,
   Mail,
   Paintbrush,
+  Radiation,
   Sparkles,
   Swords,
   Users,
 } from 'lucide-react';
 import type { GameState } from '../types/game';
+import { FORMABLE_NATIONS, getFormableProgress } from '../data/formables';
 import {
   formatGameDate,
   getNationEconomy,
   getNationTotalAircraft,
   getNationTotalShips,
-  getTechUpgradeCost,
   getVassalsOf,
 } from '../engine/selectors';
 import { FlagImage } from './FlagImage';
@@ -30,10 +34,13 @@ interface TopHudProps {
   onOpenVassalManager: () => void;
   onOpenWarModal: () => void;
   onOpenInbox: () => void;
-  onUpgradeTech: () => void;
+  onOpenTechModal: (tab?: 'tech' | 'formables' | 'arsenal') => void;
+  onOpenLedger: () => void;
+  onOpenTimelapse: () => void;
+  onToggleObserverMode: () => void;
   onToggleEditorMode: () => void;
   onOpenSwitchNation: () => void;
-  onSaveGame: () => void;
+  onOpenSaveLoad: () => void;
   onReturnToLobby: () => void;
 }
 
@@ -44,10 +51,13 @@ export const TopHud: React.FC<TopHudProps> = ({
   onOpenVassalManager,
   onOpenWarModal,
   onOpenInbox,
-  onUpgradeTech,
+  onOpenTechModal,
+  onOpenLedger,
+  onOpenTimelapse,
+  onToggleObserverMode,
   onToggleEditorMode,
   onOpenSwitchNation,
-  onSaveGame,
+  onOpenSaveLoad,
   onReturnToLobby,
 }) => {
   const player = gameState.nations[gameState.playerNationId];
@@ -56,7 +66,9 @@ export const TopHud: React.FC<TopHudProps> = ({
   const totalAircraft = getNationTotalAircraft(gameState, player.id);
   const inboxCount = (gameState.incomingOffers ?? []).length;
   const vassals = getVassalsOf(gameState, player.id);
-  const techCost = getTechUpgradeCost(player);
+  const eligibleFormables = FORMABLE_NATIONS.filter(
+    (def) => getFormableProgress(gameState, player.id, def).eligible
+  ).length;
   const dateStr = formatGameDate(gameState.startYear, gameState.turn, gameState.monthsPerTurn);
 
   return (
@@ -119,21 +131,45 @@ export const TopHud: React.FC<TopHudProps> = ({
           </div>
         </div>
 
-        {/* Tech */}
+        {/* Tech, Formables & Arsenal */}
         <button
-          onClick={onUpgradeTech}
-          disabled={player.techLevel >= 8 || player.treasury < techCost}
-          title={player.techLevel >= 8 ? 'Max Tech Reached' : `Upgrade Tech to Lv.${player.techLevel + 1} (${techCost}g)`}
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-900/70 hover:bg-slate-800 border border-slate-700/80 disabled:opacity-50 transition"
+          onClick={() => onOpenTechModal(eligibleFormables > 0 ? 'formables' : 'tech')}
+          title="Tech Tree, Formable Nations & Arsenal"
+          className="relative flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-900/70 hover:bg-slate-800 border border-slate-700/80 transition"
         >
           <FlaskConical className="w-3.5 h-3.5 text-violet-400" />
           <div className="text-left tabular-nums">
             <div className="text-[11px] font-bold text-slate-100">Tech {player.techLevel}</div>
             <div className="text-[9px] text-violet-300">
-              {player.techLevel >= 8 ? 'MAX' : `${techCost}g`}
+              {eligibleFormables > 0 ? `${eligibleFormables} Form!` : 'Tree & Dec.'}
             </div>
           </div>
+          {eligibleFormables > 0 && (
+            <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ring-slate-950" />
+          )}
         </button>
+
+        {/* Stability / WE pill */}
+        <div
+          title={`Stability: ${player.stability}% · War Exhaustion: ${player.warExhaustion ?? 0}%`}
+          className="hidden 2xl:flex flex-col px-2 border-l border-slate-800 text-[10px] tabular-nums"
+        >
+          <span className={player.stability >= 60 ? 'text-emerald-300 font-semibold' : player.stability >= 35 ? 'text-amber-300 font-semibold' : 'text-rose-400 font-bold'}>
+            Stab {player.stability}%
+          </span>
+          <span className="text-slate-400">WE {player.warExhaustion ?? 0}%</span>
+        </div>
+
+        {(player.nukes ?? 0) > 0 && (
+          <button
+            onClick={() => onOpenTechModal('arsenal')}
+            title="Nuclear Stockpile"
+            className="flex items-center gap-1 px-2 py-1 rounded-xl bg-rose-500/20 border border-rose-400/50 text-rose-200 text-xs font-bold"
+          >
+            <Radiation className="w-3.5 h-3.5 text-rose-400" />
+            {player.nukes}
+          </button>
+        )}
 
         {/* Vassals Button */}
         <button
@@ -190,9 +226,37 @@ export const TopHud: React.FC<TopHudProps> = ({
         </button>
 
         <button
-          onClick={onSaveGame}
+          onClick={onOpenLedger}
+          className="p-2 rounded-xl bg-slate-900/70 border border-slate-700/80 text-slate-300 hover:text-sky-300 transition"
+          title="World Ledger & History Graphs"
+        >
+          <BarChart3 className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          onClick={onOpenTimelapse}
           className="p-2 rounded-xl bg-slate-900/70 border border-slate-700/80 text-slate-300 hover:text-amber-300 transition"
-          title="Save Campaign"
+          title="World Timelapse Replay"
+        >
+          <History className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          onClick={onToggleObserverMode}
+          className={`p-2 rounded-xl border transition ${
+            gameState.observerMode
+              ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
+              : 'bg-slate-900/70 border-slate-700/80 text-slate-300 hover:text-cyan-300'
+          }`}
+          title={gameState.observerMode ? 'Observer Mode ON (AI plays all nations)' : 'Enable Observer Mode'}
+        >
+          <Eye className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          onClick={onOpenSaveLoad}
+          className="p-2 rounded-xl bg-slate-900/70 border border-slate-700/80 text-slate-300 hover:text-amber-300 transition"
+          title="Save & Load Campaigns"
         >
           <Bookmark className="w-3.5 h-3.5" />
         </button>

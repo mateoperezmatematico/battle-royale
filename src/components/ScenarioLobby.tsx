@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Crown,
+  Eye,
   Globe,
   Paintbrush,
   Play,
@@ -133,19 +134,22 @@ const ScenarioPreviewCanvas: React.FC<ScenarioPreviewCanvasProps> = ({
 interface ScenarioLobbyProps {
   hasSavedGame: boolean;
   onContinueSaved: () => void;
+  onOpenLoadModal: () => void;
   onStartScenario: (
     scenario: ScenarioDef,
     playerNationId: string,
     overrides: Record<string, NationCustomizationPatch>,
     difficulty: DifficultyLevel,
     openEditorImmediately?: boolean,
-    unclaimedRest?: boolean
+    unclaimedRest?: boolean,
+    observerMode?: boolean
   ) => void;
 }
 
 export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
   hasSavedGame,
   onContinueSaved,
+  onOpenLoadModal,
   onStartScenario,
 }) => {
   const [selectedScenarioId, setSelectedScenarioId] = useState<string>('ww1-1914');
@@ -243,16 +247,25 @@ export const ScenarioLobby: React.FC<ScenarioLobbyProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           {hasSavedGame && (
             <button
-              onClick={onContinueSaved}
+              onClick={onOpenLoadModal || onContinueSaved}
               className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 text-xs font-semibold transition"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Continue Saved Campaign
+              Load Campaign
             </button>
           )}
+          <button
+            onClick={() =>
+              onStartScenario(scenario, activePlayerNation.id, customOverrides, difficulty, false, unclaimedRest, true)
+            }
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-cyan-200 text-xs font-semibold transition"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            Watch as Observer
+          </button>
           <button
             onClick={() =>
               onStartScenario(scenario, activePlayerNation.id, customOverrides, difficulty, true, unclaimedRest)

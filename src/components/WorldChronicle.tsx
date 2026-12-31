@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronUp, FastForward, Pause, Play, ScrollText } from 'lucide-react';
+import { ChevronDown, ChevronUp, Eye, FastForward, Pause, Play, ScrollText } from 'lucide-react';
 import type { TurnEvent } from '../types/game';
 
 interface WorldChronicleProps {
   events: TurnEvent[];
   pendingOrderCount: number;
   autoPlay: boolean;
+  autoPlaySpeed: 1 | 5 | 10;
+  observerMode?: boolean;
+  onChangeAutoPlaySpeed: (speed: 1 | 5 | 10) => void;
   onToggleAutoPlay: () => void;
   onEndTurn: () => void;
   onFocusTerritory?: (territoryId: string) => void;
@@ -26,6 +29,9 @@ export const WorldChronicle: React.FC<WorldChronicleProps> = ({
   events,
   pendingOrderCount,
   autoPlay,
+  autoPlaySpeed,
+  observerMode,
+  onChangeAutoPlaySpeed,
   onToggleAutoPlay,
   onEndTurn,
   onFocusTerritory,
@@ -71,7 +77,29 @@ export const WorldChronicle: React.FC<WorldChronicleProps> = ({
       </div>
 
       {/* Turn Controls */}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {observerMode && (
+          <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 text-[11px] font-bold">
+            <Eye className="w-3.5 h-3.5" />
+            AI Observer Active
+          </div>
+        )}
+
+        <div className="glass-panel rounded-xl p-0.5 flex items-center gap-0.5">
+          {([1, 5, 10] as const).map((sp) => (
+            <button
+              key={sp}
+              onClick={() => onChangeAutoPlaySpeed(sp)}
+              className={`px-2 py-1 rounded-lg text-[10px] font-bold transition ${
+                autoPlaySpeed === sp ? 'bg-amber-500/25 text-amber-200' : 'text-slate-400 hover:text-white'
+              }`}
+              title={`Auto-turn speed ${sp}x`}
+            >
+              {sp}x
+            </button>
+          ))}
+        </div>
+
         <button
           onClick={onToggleAutoPlay}
           className={`flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold border transition ${

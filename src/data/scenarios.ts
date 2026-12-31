@@ -8,10 +8,12 @@ import type {
   SeaZoneState,
   TerritoryState,
   TerritoryStatic,
+  TurnHistoryEntry,
 } from '../types/game';
 import { WORLD_MAP } from './worldMap';
 import { CURATED_FLAG_MAP } from './curatedFlags';
 import { NATION_COLOR_PALETTE } from './governments';
+import { formatGameDate } from '../engine/selectors';
 import {
   CLASSICAL_117_EXTRA_NATIONS,
   COLD_WAR_EXTRA_NATIONS,
@@ -2346,6 +2348,73 @@ export function instantiateScenario(
     }
   }
 
+  // Seed starting Tech Branches, War Exhaustion, Reparations, Formables & Nuclear Stockpiles
+  for (const nation of Object.values(nations)) {
+    const startBr = Math.min(5, Math.max(1, Math.ceil((nation.techLevel ?? 1) * 0.75)));
+    nation.techBranches = {
+      land: startBr,
+      naval: nation.traits.includes('maritime_hegemony') ? Math.min(5, startBr + 1) : startBr,
+      air: nation.traits.includes('industrial_engine') ? Math.min(5, startBr + 1) : startBr,
+      industry: startBr,
+    };
+    nation.warExhaustion = 0;
+    nation.reparations = [];
+    nation.formedIds = [];
+    nation.rallyPointId = null;
+    if (scenario.id === 'cold-war-1962') {
+      if (nation.id === 'USA_CW' || nation.id === 'USSR') nation.nukes = 2;
+      else if (nation.id === 'GBR_CW' || nation.id === 'FRA_CW') nation.nukes = 1;
+      else nation.nukes = 0;
+    } else if (scenario.id === 'modern-2026') {
+      if (nation.id === 'US' || nation.id === 'RU') nation.nukes = 2;
+      else if (['CN', 'FR', 'GB', 'IN', 'PK'].includes(nation.id)) nation.nukes = 1;
+      else nation.nukes = 0;
+    } else {
+      nation.nukes = 0;
+    }
+  }
+
+  // Stamp coreNationId & initial unrest on every province
+  for (const ts of Object.values(territories)) {
+    ts.coreNationId = ts.ownerId;
+    ts.unrest = 0;
+    ts.armor = 0;
+    ts.marines = 0;
+    ts.autoMarchToRally = false;
+  }
+
+  // Record Turn 1 initial history snapshot
+  const initialChanges: [number, string | null][] = [];
+  const initStats: Record<string, { provinces: number; troops: number; economy: number }> = {};
+  for (let i = 0; i < WORLD_MAP.territories.length; i++) {
+    const tid = WORLD_MAP.territories[i].id;
+    const ts = territories[tid];
+    const oid = ts?.ownerId ?? null;
+    if (oid) {
+      initialChanges.push([i, oid]);
+      const st = initStats[oid] ?? { provinces: 0, troops: 0, economy: 0 };
+      st.provinces += 1;
+      st.troops += ts.troops;
+      st.economy += ts.economy;
+      initStats[oid] = st;
+    }
+  }
+  const rankedInit = Object.entries(initStats)
+    .sort((a, b) => b[1].provinces - a[1].provinces)
+    .slice(0, 12);
+  const topStats: TurnHistoryEntry['stats'] = {};
+  for (const [nid, st] of rankedInit) topStats[nid] = st;
+  if (initStats[finalPlayerId]) topStats[finalPlayerId] = initStats[finalPlayerId];
+
+  const initialHistory: TurnHistoryEntry[] = [
+    {
+      turn: 1,
+      date: formatGameDate(scenario.startYear, 1, scenario.monthsPerTurn),
+      changes: initialChanges,
+      stats: topStats,
+    },
+  ];
+
   return {
     scenarioId: scenario.id,
     scenarioTitle: scenario.title,
@@ -2364,6 +2433,10 @@ export function instantiateScenario(
     pendingAirOrders: [],
     lastTurnAirBattles: [],
     incomingOffers: [],
+    observerMode: false,
+    warScores: {},
+    history: initialHistory,
+    lastTurnNukes: [],
     events: [
       {
         id: 'init-1',

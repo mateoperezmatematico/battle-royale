@@ -5,6 +5,7 @@ import type {
   PendingNavalOrder,
   PendingOrder,
   RegionExchangeProposal,
+  TechBranchId,
 } from '../types/game';
 import { WORLD_MAP, getAllNeighbors, getSeaZoneNeighbors, isSeaCrossing } from '../data/worldMap';
 import {
@@ -12,9 +13,11 @@ import {
   getAirbaseBuildCost,
   getAirbaseCapacity,
   getAircraftBuildCost,
+  getBranchUpgradeCost,
   getNationTotalAircraft,
   getNationTotalShips,
   getShipBuildCost,
+  getTechBranches,
   getTechUpgradeCost,
   hasMilitaryAccess,
   isInAirRange,
@@ -37,6 +40,8 @@ export interface AiTurnDecision {
   aircraftBuilds: { territoryId: string; count: number; costGold: number; costManpower: number }[];
   recruits: { territoryId: string; amount: number; costGold: number }[];
   builds: { territoryId: string; kind: 'economy' | 'barracks' | 'fort'; cost: number }[];
+  branchUpgrades: { nationId: string; branch: TechBranchId; cost: number }[];
+  suppressUnrest: { territoryId: string }[];
   techUpgrade: boolean;
   declareWars: { attackerId: string; targetId: string }[];
   makePeaces: { nationA: string; nationB: string }[];
@@ -53,6 +58,8 @@ export function computeAiDecisions(state: GameState): AiTurnDecision {
   const aircraftBuilds: AiTurnDecision['aircraftBuilds'] = [];
   const recruits: AiTurnDecision['recruits'] = [];
   const builds: AiTurnDecision['builds'] = [];
+  const branchUpgrades: AiTurnDecision['branchUpgrades'] = [];
+  const suppressUnrest: AiTurnDecision['suppressUnrest'] = [];
   const declareWars: AiTurnDecision['declareWars'] = [];
   const makePeaces: AiTurnDecision['makePeaces'] = [];
   const revokeAccess: AiTurnDecision['revokeAccess'] = [];
@@ -72,7 +79,7 @@ export function computeAiDecisions(state: GameState): AiTurnDecision {
   const maxPlayerOffersPerTurn = 2;
 
   for (const nation of nations) {
-    if (nation.isPlayer || nation.isEliminated) continue;
+    if ((!state.observerMode && nation.isPlayer) || nation.isEliminated) continue;
 
     const owned = ownership.get(nation.id) ?? [];
     if (owned.length === 0) continue;
@@ -81,8 +88,32 @@ export function computeAiDecisions(state: GameState): AiTurnDecision {
     let manpower = nation.manpower;
     const isVassal = Boolean(nation.overlordId);
 
+    // Suppress rebellious provinces when affordable
+    if (treasury >= 25 && manpower >= 5) {
+      const restive = owned.find((t) => (t.unrest ?? 0) >= 65);
+      if (restive) {
+        treasury -= 25;
+        manpower -= 5;
+        suppressUnrest.push({ territoryId: restive.id });
+      }
+    }
+
+    // Invest in 4-branch tech tree
+    const branches = getTechBranches(nation);
+    if (Math.random() < 0.22) {
+      const branchKeys: TechBranchId[] = ['land', 'naval', 'air', 'industry'];
+      const pick = branchKeys[Math.floor(Math.random() * branchKeys.length)];
+      if (branches[pick] < 5) {
+        const bCost = getBranchUpgradeCost(nation, pick);
+        if (treasury >= bCost + 110) {
+          treasury -= bCost;
+          branchUpgrades.push({ nationId: nation.id, branch: pick, cost: bCost });
+        }
+      }
+    }
+
     const techCost = getTechUpgradeCost(nation);
-    if (treasury >= techCost + 110 && nation.techLevel < 6 && Math.random() < 0.25) {
+    if (treasury >= techCost + 110 && nation.techLevel < 6 && Math.random() < 0.15) {
       treasury -= techCost;
     }
 
@@ -643,6 +674,8 @@ export function computeAiDecisions(state: GameState): AiTurnDecision {
     aircraftBuilds,
     recruits,
     builds,
+    branchUpgrades,
+    suppressUnrest,
     techUpgrade: false,
     declareWars,
     makePeaces,
