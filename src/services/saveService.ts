@@ -51,6 +51,37 @@ export function normalizeLoadedGameState(parsed: GameState): GameState {
     };
   }
 
+  // Auto-migrate legacy merged German province IDs -> 17 split German states
+  const legacySplits: { oldId: string; newIds: [string, string]; removeOld: boolean }[] = [
+    { oldId: 'DE_BW', newIds: ['DE_BAD', 'DE_WUR'], removeOld: true },
+    { oldId: 'DE_NW', newIds: ['DE_RHI', 'DE_WPH'], removeOld: true },
+    { oldId: 'DE_RP', newIds: ['DE_RHL', 'DE_PFA'], removeOld: true },
+    { oldId: 'DE_NI', newIds: ['DE_OLD', 'DE_HAN'], removeOld: true },
+    { oldId: 'DE_MV', newIds: ['DE_MV', 'DE_VP'], removeOld: false },
+  ];
+  const remapCap: Record<string, string> = {};
+  for (const { oldId, newIds, removeOld } of legacySplits) {
+    const oldT = territories[oldId];
+    if (!oldT) continue;
+    const missingAny = newIds.some((nid) => !territories[nid]);
+    if (!missingAny) continue;
+    const [aId, bId] = newIds;
+    const halfTroopsA = Math.max(1, Math.ceil(oldT.troops / 2));
+    const halfTroopsB = Math.max(1, Math.floor(oldT.troops / 2));
+    territories[aId] = { ...oldT, id: aId, troops: oldT.ownerId ? halfTroopsA : 0 };
+    territories[bId] = { ...oldT, id: bId, troops: oldT.ownerId ? halfTroopsB : 0 };
+    if (removeOld) {
+      delete territories[oldId];
+      remapCap[oldId] = aId;
+    }
+  }
+  if (Object.keys(remapCap).length > 0) {
+    for (const n of Object.values(nations)) {
+      if (n.capitalId && remapCap[n.capitalId]) n.capitalId = remapCap[n.capitalId];
+      if (n.rallyPointId && remapCap[n.rallyPointId]) n.rallyPointId = remapCap[n.rallyPointId];
+    }
+  }
+
   const seaZones: Record<string, SeaZoneState | null> = {};
   for (const [szId, raw] of Object.entries((parsed.seaZones ?? {}) as Record<string, unknown>)) {
     if (!raw || typeof raw !== 'object') {

@@ -527,8 +527,8 @@ export const WorldMap: React.FC<WorldMapProps> = ({
       displaySettings.provinceBorders !== 'zoom-only' || zoom >= 2.1;
     const provStrokeColor =
       displaySettings.provinceBorders === 'subtle'
-        ? 'rgba(10, 18, 34, 0.34)'
-        : 'rgba(10, 18, 34, 0.78)';
+        ? 'rgba(10, 18, 34, 0.45)'
+        : 'rgba(10, 18, 34, 0.85)';
     const provStrokeWidth =
       displaySettings.provinceBorders === 'subtle'
         ? Math.max(0.45, 0.6 / Math.sqrt(zoom)) / s
@@ -1226,28 +1226,36 @@ export const WorldMap: React.FC<WorldMapProps> = ({
     displaySettings,
   ]);
 
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
+  const wheelStateRef = useRef({ zoom, pan, baseScale, size });
+  wheelStateRef.current = { zoom, pan, baseScale, size };
+
+  useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const { zoom: curZoom, pan: curPan, baseScale: curBase, size: curSize } = wheelStateRef.current;
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
 
-    const oldS = baseScale * zoom;
-    const mx = MAP_WIDTH / 2 + (sx - size.width / 2 - pan.x) / oldS;
-    const my = MAP_HEIGHT / 2 + (sy - size.height / 2 - pan.y) / oldS;
+      const oldS = curBase * curZoom;
+      const mx = MAP_WIDTH / 2 + (sx - curSize.width / 2 - curPan.x) / oldS;
+      const my = MAP_HEIGHT / 2 + (sy - curSize.height / 2 - curPan.y) / oldS;
 
-    const factor = e.deltaY < 0 ? 1.18 : 0.85;
-    const nextZoom = Math.min(12, Math.max(0.85, zoom * factor));
-    const newS = baseScale * nextZoom;
+      const factor = e.deltaY < 0 ? 1.18 : 0.85;
+      const nextZoom = Math.min(12, Math.max(0.85, curZoom * factor));
+      const newS = curBase * nextZoom;
 
-    setZoom(nextZoom);
-    setPan({
-      x: sx - size.width / 2 - (mx - MAP_WIDTH / 2) * newS,
-      y: sy - size.height / 2 - (my - MAP_HEIGHT / 2) * newS,
-    });
-  };
+      setZoom(nextZoom);
+      setPan({
+        x: sx - curSize.width / 2 - (mx - MAP_WIDTH / 2) * newS,
+        y: sy - curSize.height / 2 - (my - MAP_HEIGHT / 2) * newS,
+      });
+    };
+    canvas.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onNativeWheel);
+  }, []);
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
@@ -1441,7 +1449,6 @@ export const WorldMap: React.FC<WorldMapProps> = ({
         className={`w-full h-full block ${
           isDragging ? 'cursor-grabbing' : targetingFromId ? 'cursor-crosshair' : 'cursor-pointer'
         }`}
-        onWheel={handleWheel}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
